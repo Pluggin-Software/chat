@@ -5,6 +5,7 @@ namespace estuaries_modules\Chat;
 
 use estuaries\Core;
 use estuaries\CoreUploads;
+use estuaries\Flood;
 use estuaries\Settings;
 
 /**
@@ -41,21 +42,34 @@ final class Attachments
 
     /**
      * The extensions Chat can check, each with the mime family finfo must
-     * report for it (a prefix, or a whole type). An extension the site
-     * allows that is not here is refused: there is no check to make for it.
-     * Nothing that runs or renders as a page (php, html, svg, js) is here,
-     * whatever the site allows.
+     * report for it (a prefix ending in "/", or a list of whole types). An
+     * extension the site allows that is not here is refused: there is no
+     * check to make for it. Nothing that runs or renders as a page (php,
+     * html, svg, js) is here, whatever the site allows, and agrees() refuses
+     * a markup or script mime under any family (FORBIDDEN_MIMES).
      */
     public const FAMILIES = [
         'png'  => 'image/', 'jpg' => 'image/', 'jpeg' => 'image/', 'gif' => 'image/', 'webp' => 'image/',
         'bmp'  => 'image/', 'tif' => 'image/', 'tiff' => 'image/',
-        'pdf'  => 'application/pdf',
+        'pdf'  => ['application/pdf'],
         'doc'  => 'application/', 'docx' => 'application/', 'xls' => 'application/', 'xlsx' => 'application/',
         'ppt'  => 'application/', 'pptx' => 'application/', 'odt' => 'application/', 'ods' => 'application/',
         'odp'  => 'application/', 'zip' => 'application/',
-        'txt'  => 'text/plain',
-        'csv'  => 'text/',
+        'txt'  => ['text/plain'],
+        'csv'  => ['text/plain', 'text/csv'],
     ];
+
+    /** Never stored, whatever the extension: these render or run. Also anything with javascript/ecmascript in it, and any *xml but OOXML and ODF. */
+    public const FORBIDDEN_MIMES = ['text/html', 'application/xhtml+xml', 'text/x-php', 'application/x-httpd-php', 'application/x-php'];
+
+    /** The office types that carry "xml" in their name and are still allowed. */
+    public const OFFICE_XML_PREFIXES = ['application/vnd.openxmlformats-officedocument.', 'application/vnd.oasis.opendocument.'];
+
+    /** Files one person may upload in FLOOD_WINDOW seconds (Flood event FLOOD_EVENT). */
+    public const FLOOD_EVENT  = 'chat_upload';
+    public const FLOOD_LIMIT  = 30;
+    public const FLOOD_WINDOW = 600;
+    public const TOO_FAST     = "You're uploading too fast — wait a few minutes.";
 
     /** config/config.default.php's list, for a site whose config names none. */
     public const DEFAULT_ALLOWED = ['jpg', 'jpeg', 'png', 'gif', 'pdf', 'doc', 'txt', 'ppt', 'pptx', 'docx', 'xlsx'];
@@ -77,21 +91,62 @@ final class Attachments
     /** is_uploaded_file(), unless a test hands in its own. */
     private $is_upload;
 
-    public function __construct(Core $core, Access $access, Sealer $sealer, ?callable $is_upload = null)
+    /** ini_get(), unless a test hands in its own. */
+    private $ini_get;
+
+    private ?Flood $flood;
+
+    public function __construct(Core $core, Access $access, Sealer $sealer, ?callable $is_upload = null, ?Flood $flood = null, ?callable $ini_get = null)
     {
         $this->core      = $core;
         $this->access    = $access;
         $this->sealer    = $sealer;
         $this->is_upload = $is_upload ?? 'is_uploaded_file';
+        $this->flood     = $flood;
+        $this->ini_get   = $ini_get ?? 'ini_get';
     }
 
-    /** The size setting (chat_max_upload_mb), in MB. */
+    /**
+     * The limit in MB that a file can actually arrive under: the
+     * chat_max_upload_mb setting, lowered to PHP's upload_max_filesize and
+     * to post_max_size less 1 MB for the rest of the form (a limit of 0 or
+     * less in php.ini is none). Never under 1.
+     */
     public function max_mb(): int
     {
         $set = Settings::get($this->core, 'chat_max_upload_mb');
         $mb  = ($set === null || trim($set) === '') ? Chat::UPLOAD_DEFAULT_MB : (int) $set;
+        $mb  = $mb > 0 ? $mb : Chat::UPLOAD_DEFAULT_MB;
 
-        return $mb > 0 ? $mb : Chat::UPLOAD_DEFAULT_MB;
+        $mib    = 1024 * 1024;
+        $upload = self::ini_bytes((string) ($this->ini_get)('upload_max_filesize'));
+        $post   = self::ini_bytes((string) ($this->ini_get)('post_max_size'));
+        if ($upload > 0) {
+            $mb = min($mb, intdiv($upload, $mib));
+        }
+        if ($post > 0) {
+            $mb = min($mb, intdiv(max(0, $post - $mib), $mib));
+        }
+
+        return max(1, $mb);
+    }
+
+    /** PHP's shorthand ("2M", "1G", "512K", "1048576") in bytes; 0 for blank, negative for "-1". */
+    public static function ini_bytes(string $value): int
+    {
+        $value = trim($value);
+        if ($value === '' || preg_match('/^(-?\d+)\s*([kKmMgG]?)$/', $value, $m) !== 1) {
+            return 0;
+        }
+
+        $n = (int) $m[1];
+
+        return match (strtolower($m[2])) {
+            'k'     => $n * 1024,
+            'm'     => $n * 1024 * 1024,
+            'g'     => $n * 1024 * 1024 * 1024,
+            default => $n,
+        };
     }
 
     /** The words the page and the server both refuse an oversized file with. */
@@ -109,6 +164,10 @@ final class Attachments
         $refused = $this->may_post($conversation_id);
         if ($refused !== null) {
             return self::refuse($refused);
+        }
+
+        if (!$this->flood_allows()) {
+            return self::refuse(self::TOO_FAST);
         }
 
         if (is_array($file['name'] ?? null) || !isset($file['error'])) {
@@ -156,9 +215,9 @@ final class Attachments
     }
 
     /**
-     * Bytes that did not arrive as a browser upload (a GIF picked from the
-     * search, say): the same who-may-post and size rules, and $mime is
-     * taken as given — the caller made the bytes.
+     * Bytes that did not arrive as a browser upload (the GIF pick): the same
+     * who-may-post, flood and size rules, and pictures only — $mime must be
+     * one of IMAGE_MIMES and what finfo finds in the bytes.
      *
      * @return array{ok:bool, message?:string, id?:int, name?:string, mime?:string, size?:int}
      */
@@ -168,14 +227,20 @@ final class Attachments
         if ($refused !== null) {
             return self::refuse($refused);
         }
+        if (!$this->flood_allows()) {
+            return self::refuse(self::TOO_FAST);
+        }
         if (strlen($bytes) > $this->max_bytes()) {
             return self::refuse($this->too_big());
         }
         if ($bytes === '') {
             return self::refuse(self::EMPTY_FILE);
         }
-        if (preg_match('#^[a-z]+/[a-z0-9.+-]{1,80}$#', $mime) !== 1) {
+        if (!in_array($mime, self::IMAGE_MIMES, true)) {
             return self::refuse(self::WRONG_KIND);
+        }
+        if ((string) (new \finfo(FILEINFO_MIME_TYPE))->buffer($bytes) !== $mime) {
+            return self::refuse(self::MISMATCH);
         }
 
         return $this->write($conversation_id, $bytes, self::clean_name($original_name), $mime);
@@ -378,6 +443,8 @@ final class Attachments
             return self::refuse(self::NOT_SAVED);
         }
 
+        $this->flood()->register(self::FLOOD_EVENT, (string) $this->access->me(), self::FLOOD_WINDOW);
+
         return ['ok' => true, 'id' => $id, 'name' => $name, 'mime' => $mime, 'size' => strlen($bytes)];
     }
 
@@ -420,6 +487,10 @@ final class Attachments
             return null;
         }
 
+        if (preg_match('/^[0-9a-f]{32}$/', (string) ($row['stored_name'] ?? '')) !== 1) {
+            return null;
+        }
+
         $message_id = (int) $row['message_id'];
         if ($message_id === 0 && (int) $row['user_id'] !== $me) {
             return null;
@@ -459,6 +530,16 @@ final class Attachments
         return count($ids);
     }
 
+    private function flood_allows(): bool
+    {
+        return $this->flood()->is_allowed(self::FLOOD_EVENT, (string) $this->access->me(), self::FLOOD_LIMIT, self::FLOOD_WINDOW);
+    }
+
+    private function flood(): Flood
+    {
+        return $this->flood ??= new Flood($this->core->db);
+    }
+
     private function max_bytes(): int
     {
         return $this->max_mb() * 1024 * 1024;
@@ -480,14 +561,32 @@ final class Attachments
     private static function agrees(string $ext, string $mime): bool
     {
         $family = self::FAMILIES[$ext] ?? null;
-        if ($family === null || $mime === '') {
-            return false;
-        }
-        if (str_starts_with($mime, 'image/svg')) {
+        $mime   = strtolower(trim($mime));
+        if ($family === null || $mime === '' || self::forbidden($mime)) {
             return false;
         }
 
-        return str_ends_with($family, '/') ? str_starts_with($mime, $family) : $mime === $family;
+        return is_array($family) ? in_array($mime, $family, true) : str_starts_with($mime, $family);
+    }
+
+    /** Markup or script, whatever the extension claims (svg+xml included: it is *xml). */
+    private static function forbidden(string $mime): bool
+    {
+        if (in_array($mime, self::FORBIDDEN_MIMES, true)
+            || str_contains($mime, 'javascript') || str_contains($mime, 'ecmascript')) {
+            return true;
+        }
+        if (str_contains($mime, 'xml')) {
+            foreach (self::OFFICE_XML_PREFIXES as $prefix) {
+                if (str_starts_with($mime, $prefix)) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        return false;
     }
 
     /** The name as shown: no path, no control characters, at most NAME_MAX characters. */

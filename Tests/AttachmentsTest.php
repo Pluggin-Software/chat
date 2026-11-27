@@ -48,10 +48,17 @@ final class AttachmentsTest extends TestCase
         Settings::forget();
     }
 
-    private function attachments(): Attachments
+    /** php.ini as these tests see it: limits well above Chat's own. */
+    private static function roomyIni(): \Closure
+    {
+        return static fn(string $key): string => '64M';
+    }
+
+    private function attachments(?\Closure $ini = null): Attachments
     {
         // every scratch file counts as a browser upload here
-        return new Attachments($this->core, $this->access(), $this->sealer(), static fn(string $path): bool => is_file($path));
+        return new Attachments($this->core, $this->access(), $this->sealer(), static fn(string $path): bool => is_file($path),
+            $this->flood, $ini ?? self::roomyIni());
     }
 
     private function messagesWith(Attachments $attachments): Messages
@@ -197,10 +204,135 @@ final class AttachmentsTest extends TestCase
         $this->assertSame([], $this->storedFiles());
     }
 
+    public function testACsvThatIsReallyAPageIsRefused(): void
+    {
+        $this->core->config['upload_allowed_file_types'] = ['csv'];
+        $room = $this->room();
+
+        $result = $this->attachments()->upload($room, $this->file('list.csv', "<html><script>alert(1)</script></html>\n"));
+
+        $this->assertSame("That file isn't the kind its name says.", $result['message']);
+        $this->assertSame(0, $this->rowCount());
+        $this->assertSame([], $this->storedFiles());
+
+        $ok = $this->attachments()->upload($room, $this->file('list.csv', "a,b\n1,2\n"));
+        $this->assertTrue($ok['ok'], $ok['message'] ?? '');
+    }
+
+    /** Markup and script never agree with any extension; the office types that say "xml" still do. */
+    public function testMarkupAndScriptMimesNeverAgree(): void
+    {
+        $agrees = new \ReflectionMethod(Attachments::class, 'agrees');
+
+        foreach ([
+            ['csv', 'text/html'], ['csv', 'text/xml'], ['csv', 'text/javascript'], ['csv', 'text/x-php'],
+            ['docx', 'application/xhtml+xml'], ['docx', 'application/xml'], ['docx', 'application/javascript'],
+            ['xlsx', 'application/x-httpd-php'], ['zip', 'application/ecmascript'], ['png', 'image/svg+xml'],
+            ['txt', 'text/html'],
+        ] as [$ext, $mime]) {
+            $this->assertFalse($agrees->invoke(null, $ext, $mime), "{$ext} as {$mime}");
+        }
+
+        foreach ([
+            ['docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+            ['odt', 'application/vnd.oasis.opendocument.text'],
+            ['doc', 'application/msword'], ['csv', 'text/csv'], ['csv', 'text/plain'], ['pdf', 'application/pdf'],
+        ] as [$ext, $mime]) {
+            $this->assertTrue($agrees->invoke(null, $ext, $mime), "{$ext} as {$mime}");
+        }
+    }
+
+    public function testThe31stFileInTenMinutesIsRefused(): void
+    {
+        $room        = $this->room();
+        $attachments = $this->attachments();
+
+        for ($i = 0; $i < Attachments::FLOOD_LIMIT; $i++) {
+            $this->assertTrue($attachments->upload($room, $this->file('n' . $i . '.png', $this->png()))['ok'], (string) $i);
+        }
+
+        $result = $attachments->upload($room, $this->file('one-more.png', $this->png()));
+
+        $this->assertSame("You're uploading too fast — wait a few minutes.", $result['message']);
+        $this->assertSame(Attachments::FLOOD_LIMIT, $this->rowCount());
+        $this->assertCount(Attachments::FLOOD_LIMIT, $this->storedFiles());
+        $this->assertSame("You're uploading too fast — wait a few minutes.",
+            $attachments->store_bytes($room, $this->png(), 'p.png', 'image/png')['message']);
+
+        $this->actAs(43, [3]);
+        $this->assertTrue($this->attachments()->upload($room, $this->file('ben.png', $this->png()))['ok'], 'the limit is per person');
+    }
+
+    public function testARefusedFileDoesNotCountTowardTheLimit(): void
+    {
+        $room        = $this->room();
+        $attachments = $this->attachments();
+
+        for ($i = 0; $i < Attachments::FLOOD_LIMIT + 5; $i++) {
+            $attachments->upload($room, $this->file('n.png', "words\n"));
+        }
+
+        $this->assertTrue($attachments->upload($room, $this->file('real.png', $this->png()))['ok']);
+    }
+
+    public function testStoredBytesMustBeThePictureTheySayTheyAre(): void
+    {
+        $room = $this->room();
+
+        $this->assertSame("That file isn't the kind its name says.",
+            $this->attachments()->store_bytes($room, $this->png(), 'p.gif', 'image/gif')['message']);
+        $this->assertSame("That kind of file can't be attached.",
+            $this->attachments()->store_bytes($room, "plain words\n", 'p.txt', 'text/plain')['message']);
+        $this->assertSame(0, $this->rowCount());
+
+        $ok = $this->attachments()->store_bytes($room, $this->png(), 'p.png', 'image/png');
+        $this->assertTrue($ok['ok'], $ok['message'] ?? '');
+    }
+
+    public function testPhpShorthandIsReadAsBytes(): void
+    {
+        $this->assertSame(2 * 1024 * 1024, Attachments::ini_bytes('2M'));
+        $this->assertSame(2 * 1024 * 1024, Attachments::ini_bytes('2m'));
+        $this->assertSame(1024 * 1024 * 1024, Attachments::ini_bytes('1G'));
+        $this->assertSame(512 * 1024, Attachments::ini_bytes('512K'));
+        $this->assertSame(1048576, Attachments::ini_bytes('1048576'));
+        $this->assertSame(0, Attachments::ini_bytes(''));
+        $this->assertSame(0, Attachments::ini_bytes('lots'));
+        $this->assertSame(-1, Attachments::ini_bytes('-1'));
+    }
+
+    public function testTheLimitIsWhatPhpWillLetArrive(): void
+    {
+        $ini = static fn(array $values): \Closure => static fn(string $key): string => $values[$key] ?? '';
+
+        $this->assertSame(10, $this->attachments($ini(['upload_max_filesize' => '64M', 'post_max_size' => '64M']))->max_mb());
+        $this->assertSame(2, $this->attachments($ini(['upload_max_filesize' => '2M', 'post_max_size' => '8M']))->max_mb());
+        $this->assertSame(7, $this->attachments($ini(['upload_max_filesize' => '1G', 'post_max_size' => '8M']))->max_mb());
+        $this->assertSame(10, $this->attachments($ini(['upload_max_filesize' => '0', 'post_max_size' => '-1']))->max_mb());
+        $this->assertSame(1, $this->attachments($ini(['upload_max_filesize' => '512K', 'post_max_size' => '8M']))->max_mb());
+
+        $small = $this->attachments($ini(['upload_max_filesize' => '2M', 'post_max_size' => '8M']));
+        $this->assertSame('That file is over 2 MB.', $small->too_big());
+        $result = $small->upload($this->room(), $this->file('big.pdf', $this->pdf() . str_repeat('x', 3 * 1024 * 1024)));
+        $this->assertSame('That file is over 2 MB.', $result['message']);
+    }
+
+    public function testAStoredNameThatIsNotOursIsNeverOpened(): void
+    {
+        $room = $this->room();
+        $up   = $this->attachments()->upload($room, $this->file('buoy.png', $this->png()));
+        $this->db->update('UPDATE chat_attachments SET stored_name = :s WHERE chat_attachments_id = :id',
+            ['s' => '../../config/secrets.key', 'id' => $up['id']]);
+
+        $this->assertNull($this->attachments()->fetch($up['id']));
+        $this->assertSame(404, $this->attachments()->response($up['id'])['status']);
+    }
+
     public function testAFileThatWasNotUploadedIsRefused(): void
     {
         $room        = $this->room();
-        $attachments = new Attachments($this->core, $this->access(), $this->sealer(), static fn(string $path): bool => false);
+        $attachments = new Attachments($this->core, $this->access(), $this->sealer(), static fn(string $path): bool => false,
+            $this->flood, self::roomyIni());
 
         $result = $attachments->upload($room, $this->file('buoy.png', $this->png()));
 
@@ -518,7 +650,7 @@ final class AttachmentsTest extends TestCase
         $property = new \ReflectionProperty(\estuaries_modules\Chat\Chat::class, 'parts');
         $parts    = $property->getValue($this->chat);
         $parts['attachments'] = new Attachments($this->core, new Access($this->core, $this->chat->module_config['roles']),
-            $this->sealer(), static fn(string $path): bool => is_file($path));
+            $this->sealer(), static fn(string $path): bool => is_file($path), $this->flood, self::roomyIni());
         $property->setValue($this->chat, $parts);
     }
 }

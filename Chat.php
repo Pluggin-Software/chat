@@ -141,11 +141,14 @@ class Chat extends Modules implements ModulesInterface
         while (ob_get_level() > 0) {
             ob_end_clean();
         }
-        if (!headers_sent()) {
-            http_response_code($response['status']);
-            foreach ($response['headers'] as $header) {
-                header($header);
-            }
+        // with headers already gone, the file would go out under someone
+        // else's Content-Type and none of its locks: send nothing
+        if (headers_sent()) {
+            exit;
+        }
+        http_response_code($response['status']);
+        foreach ($response['headers'] as $header) {
+            header($header);
         }
         echo $response['body'];
         exit;
@@ -1009,7 +1012,7 @@ class Chat extends Modules implements ModulesInterface
 
     private function attachments(): Attachments
     {
-        return $this->part('attachments', fn() => new Attachments($this->core, $this->access(), $this->sealer()));
+        return $this->part('attachments', fn() => new Attachments($this->core, $this->access(), $this->sealer(), null, $this->flood()));
     }
 
     private function notifier(): Notifier

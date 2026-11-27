@@ -39,7 +39,7 @@ final class Messages
         $this->sealer      = $sealer;
         $this->flood       = $flood ?? new Flood($core->db);
         $this->notifier    = $notifier;
-        $this->attachments = $attachments ?? new Attachments($core, $access, $sealer);
+        $this->attachments = $attachments ?? new Attachments($core, $access, $sealer, null, $this->flood);
         $this->presenter   = new Presenter($core, $sealer, $access, $this->attachments);
     }
 
