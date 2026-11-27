@@ -40,7 +40,7 @@ class Chat extends Modules implements ModulesInterface
         'ajax_bootstrap', 'ajax_open', 'ajax_history', 'ajax_poll', 'ajax_send',
         'ajax_people', 'ajax_start', 'ajax_leave', 'ajax_mute_conversation',
         'ajax_mark_read', 'ajax_browse_rooms', 'ajax_rejoin', 'widget',
-        'ajax_edit', 'ajax_delete', 'ajax_block', 'ajax_unblock',
+        'ajax_edit', 'ajax_delete', 'ajax_block', 'ajax_unblock', 'ajax_blocked',
     ];
 
     /** Poll interval (core_settings chat_poll_seconds), seconds. */
@@ -449,6 +449,24 @@ class Chat extends Modules implements ModulesInterface
         $this->moderation()->unblock((int) ($post['user_id'] ?? 0));
 
         return $this->json(['ok' => true]);
+    }
+
+    /** Who I've blocked — for me only — so the page can offer to undo it. */
+    public function ajax_blocked($get = [], $post = [])
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        $ids   = $this->moderation()->blocked_by_me();
+        $names = Presenter::lookup_names($this->core, $ids);
+
+        $blocked = [];
+        foreach ($ids as $id) {
+            $blocked[] = ['user_id' => $id, 'name' => $names[$id] ?? Presenter::NOBODY];
+        }
+
+        return $this->json(['ok' => true, 'blocked' => $blocked]);
     }
 
     /* ------------------------------------------------------------- cron */

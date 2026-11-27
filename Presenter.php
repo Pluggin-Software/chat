@@ -144,7 +144,8 @@ final class Presenter
         $deleted = ($row['deleted_at'] ?? null) !== null;
 
         // the real names each @mention printed as, so the page can mark them
-        $mentions = [];
+        $mentions    = [];
+        $mention_ids = [];
         if ($deleted) {
             $body = '';
         } else {
@@ -156,7 +157,13 @@ final class Presenter
                 $names = $ids === [] ? [] : $this->names($ids);
                 $body  = $ids === [] ? $opened : self::render_mentions($opened, $names);
                 foreach ($ids as $id) {
-                    $mentions[] = $names[$id] ?? self::NOBODY;
+                    $name              = $names[$id] ?? self::NOBODY;
+                    $mentions[]        = $name;
+                    // name => id, so the client can put the token back
+                    // together when it edits this message (two different
+                    // people who happen to render with the same name are
+                    // the same known limitation `mentions` already has)
+                    $mention_ids[$name] = $id;
                 }
             }
         }
@@ -177,6 +184,11 @@ final class Presenter
             'reactions'       => is_array($reactions) ? $reactions : [],
             'attachments'     => [],
             'mentions'        => array_values(array_unique($mentions)),
+            // name => user id, for the composer only (chat.js's Edit seeds
+            // its mention map from this; Task 9's @-completion fills the
+            // same map as people are picked). `mentions` stays name-only
+            // above — unrelated existing tests pin that shape.
+            'mention_ids'     => $mention_ids,
         ];
     }
 

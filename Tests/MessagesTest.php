@@ -255,6 +255,7 @@ final class MessagesTest extends TestCase
         $this->assertSame(0, $m['parent_id']);
         $this->assertSame([], $m['reactions']);
         $this->assertSame([], $m['attachments']);
+        $this->assertSame([], $m['mention_ids']);
         $this->assertNotFalse(\DateTimeImmutable::createFromFormat(\DateTimeInterface::ATOM, $m['created']));
     }
 
@@ -313,7 +314,11 @@ final class MessagesTest extends TestCase
 
         $id = $this->messages()->send($room, 'ask @[Fake Name](user:44)')['id'];
 
-        $this->assertSame('ask @Cleo Patra', $this->messages()->message($id)['body']);
+        $m = $this->messages()->message($id);
+        $this->assertSame('ask @Cleo Patra', $m['body']);
+        // the client's composer re-seeds its name -> id map from this, so it
+        // can put the token back together if the message is later edited
+        $this->assertSame(['Cleo Patra' => 44], $m['mention_ids']);
         // indexed as shown, so a search for the typed label finds nothing
         $tokens = array_column($this->db->select('SELECT token FROM chat_tokens WHERE message_id = :m', ['m' => $id]) ?: [], 'token');
         $this->assertContains($this->sealer()->tokens('cleo')[0], $tokens);

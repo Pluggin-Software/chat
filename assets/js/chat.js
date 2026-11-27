@@ -61,6 +61,14 @@
     // without scraping it out of the DOM
     var byId = {};
 
+    // display name -> user id, for whatever @mentions the composer's text
+    // currently means. The composer itself only ever shows "@Name" (never a
+    // token): this map is what turns "@Name" back into "@[Name](user:id)"
+    // right before posting. Edit seeds it from the message's mention_ids;
+    // Task 9's @-completion will fill it the same way as people are picked.
+    // Cleared on cancel and after a successful send or save.
+    var mentionMap = {};
+
     var el = {
         rooms: root.querySelector('[data-list="rooms"]'),
         directs: root.querySelector('[data-list="directs"]'),
@@ -87,7 +95,13 @@
         matches: root.querySelector('.chat-start-matches'),
         chips: root.querySelector('.chat-chips'),
         go: root.querySelector('.chat-start-go'),
-        dialogNote: root.querySelector('.chat-dialog-note')
+        dialogNote: root.querySelector('.chat-dialog-note'),
+        listMenuBtn: root.querySelector('.chat-list-menu-btn'),
+        listMenuItems: root.querySelector('.chat-list-menu-items'),
+        blockedDialog: root.querySelector('.chat-blocked-dialog'),
+        blockedList: root.querySelector('.chat-blocked-list'),
+        blockedEmpty: root.querySelector('.chat-blocked-empty'),
+        blockedClose: root.querySelector('.chat-blocked-close')
     };
 
     /* ------------------------------------------------------------ requests */
@@ -752,6 +766,11 @@
             return;
         }
         state.editing = mid;
+        mentionMap = {};
+        var ids = m.mention_ids || {};
+        Object.keys(ids).forEach(function (name) {
+            mentionMap[name] = ids[name];
+        });
         el.body.value = m.body;
         autosize();
         el.body.focus();
@@ -764,6 +783,7 @@
             return;
         }
         state.editing = 0;
+        mentionMap = {};
         el.body.value = '';
         autosize();
         el.send.textContent = 'Send';
@@ -772,10 +792,10 @@
 
     function saveEdit() {
         var mid = state.editing;
-        var text = el.body.value;
+        var tokenized = applyMentionTokens(el.body.value, mentionMap);
         el.send.disabled = true;
 
-        call('ajax_edit', {message_id: mid, body: text})
+        call('ajax_edit', {message_id: mid, body: tokenized})
             .done(function (r) {
                 if (r.message) {
                     var existing = findMessage(r.message.id);
@@ -1040,6 +1060,35 @@
         el.body.style.height = Math.min(el.body.scrollHeight, 200) + 'px';
     }
 
+    /** Regex-escape one piece of text so it can go inside a RegExp literal. */
+    function escapeRegExp(s) {
+        return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    }
+
+    /**
+     * "@Name" -> "@[Name](user:id)" for every name mentionMap knows, so the
+     * composer can keep showing plain text while the server still gets the
+     * token it needs to record the mention. Longest names first (so "Ben
+     * Franklin" is not left as a dangling "@Ben" + "Franklin" once "Ben" is
+     * also a known name), and only a whole name — "@Ben" does not match
+     * inside "@Bentley" — never a bare "@" with nothing recognized after it.
+     */
+    function applyMentionTokens(text, map) {
+        var names = Object.keys(map).sort(function (a, b) {
+            return b.length - a.length;
+        });
+        var result = text;
+        names.forEach(function (name) {
+            var id = map[name];
+            if (!id || !name) {
+                return;
+            }
+            var re = new RegExp('@' + escapeRegExp(name) + '(?![A-Za-z0-9])', 'g');
+            result = result.replace(re, '@[' + name + '](user:' + id + ')');
+        });
+        return result;
+    }
+
     function send() {
         var text = el.body.value;
         if (!state.open || el.body.disabled || text.trim() === '') {
@@ -1050,15 +1099,17 @@
             return;
         }
         var cid = state.open;
-        var pending = pendingNode(text);
+        var tokenized = applyMentionTokens(text, mentionMap);
+        var pending = pendingNode(tokenized);
         el.messages.appendChild(pending);
         regroup();
         scrollToEnd();
         el.body.value = '';
         el.note.textContent = '';
         autosize();
+        mentionMap = {};
 
-        call('ajax_send', {conversation_id: cid, body: text})
+        call('ajax_send', {conversation_id: cid, body: tokenized})
             .done(function (r) {
                 if (!pending.isConnected) {
                     return;
@@ -1306,6 +1357,114 @@
                 el.dialogNote.textContent = refusal(xhr, "That conversation couldn't be started — try again");
             });
     }
+
+    /* -------------------------------------------- blocked people ---- */
+
+    el.listMenuBtn.addEventListener('click', function () {
+        var opening = el.listMenuItems.hidden;
+        el.listMenuItems.hidden = !opening;
+        el.listMenuBtn.setAttribute('aria-expanded', opening ? 'true' : 'false');
+    });
+
+    document.addEventListener('click', function (e) {
+        if (!e.target.closest('.chat-list-menu')) {
+            el.listMenuItems.hidden = true;
+            el.listMenuBtn.setAttribute('aria-expanded', 'false');
+        }
+    });
+
+    el.listMenuItems.addEventListener('click', function (e) {
+        var item = e.target.closest('[data-list-menu]');
+        if (!item) {
+            return;
+        }
+        el.listMenuItems.hidden = true;
+        el.listMenuBtn.setAttribute('aria-expanded', 'false');
+        if (item.getAttribute('data-list-menu') === 'blocked') {
+            openBlockedDialog();
+        }
+    });
+
+    function openBlockedDialog() {
+        el.blockedDialog.hidden = false;
+        call('ajax_blocked', {}).done(function (r) {
+            renderBlockedList(r.blocked || []);
+        });
+    }
+
+    function closeBlockedDialog() {
+        el.blockedDialog.hidden = true;
+    }
+
+    function renderBlockedList(people) {
+        var items = document.createDocumentFragment();
+        people.forEach(function (p) {
+            var li = document.createElement('li');
+            li.className = 'chat-blocked-row';
+            li.setAttribute('data-user', String(p.user_id));
+            var name = document.createElement('span');
+            name.textContent = p.name;
+            li.appendChild(name);
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'chat-link-btn';
+            btn.textContent = 'Unblock';
+            li.appendChild(btn);
+            items.appendChild(li);
+        });
+        el.blockedList.replaceChildren(items);
+        el.blockedEmpty.hidden = people.length > 0;
+    }
+
+    el.blockedList.addEventListener('click', function (e) {
+        var btn = e.target.closest('button');
+        if (!btn) {
+            return;
+        }
+        var row = btn.closest('.chat-blocked-row');
+        var uid = parseInt(row.getAttribute('data-user'), 10);
+        var name = row.querySelector('span').textContent;
+        btn.disabled = true;
+
+        call('ajax_unblock', {user_id: uid})
+            .done(function () {
+                row.remove();
+                el.blockedEmpty.hidden = el.blockedList.children.length > 0;
+                // the same person's per-message menu, if one is open, flips
+                // its own item back to "Block" (messageMenu() re-reads this
+                // next time it is opened; nothing stale is left checked)
+                Array.prototype.forEach.call(el.messages.querySelectorAll('[data-msg-action="unblock"]'), function (b) {
+                    var li = b.closest('.chat-msg');
+                    if (li && parseInt(li.getAttribute('data-user'), 10) === uid) {
+                        b.setAttribute('data-msg-action', 'block');
+                        b.textContent = 'Block ' + name;
+                    }
+                });
+            })
+            .fail(function (xhr) {
+                btn.disabled = false;
+                if (xhr.status === 401) {
+                    signedOut();
+                    return;
+                }
+                setStatus(refusal(xhr, "That person couldn't be unblocked"));
+                setTimeout(function () { setStatus(''); }, 4000);
+            });
+    });
+
+    el.blockedClose.addEventListener('click', closeBlockedDialog);
+
+    el.blockedDialog.addEventListener('click', function (e) {
+        if (e.target === el.blockedDialog) {
+            closeBlockedDialog();
+        }
+    });
+
+    el.blockedDialog.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') {
+            closeBlockedDialog();
+        }
+    });
 
     /* ----------------------------------------------------------- start */
 

@@ -164,4 +164,51 @@ final class BlocksTest extends TestCase
         $out = $this->call('ajax_send', ['conversation_id' => $dm, 'body' => 'hi again']);
         $this->assertTrue($out['ok']);
     }
+
+    // --- ajax_blocked: the "Blocked people" list --------------------------
+
+    public function testAjaxBlockedListsWhoIveBlockedByName(): void
+    {
+        $this->user(44, 'Cleo', 'Patra');
+        $this->call('ajax_block', ['user_id' => 43]);
+        $this->call('ajax_block', ['user_id' => 44]);
+
+        $out = $this->call('ajax_blocked');
+
+        $this->assertTrue($out['ok']);
+        $this->assertEqualsCanonicalizing(
+            [43, 44],
+            array_map('intval', array_column($out['blocked'], 'user_id'))
+        );
+        $this->assertEqualsCanonicalizing(
+            ['Ben Franklin', 'Cleo Patra'],
+            array_column($out['blocked'], 'name')
+        );
+    }
+
+    public function testAjaxBlockedIsEmptyWhenNobodyIsBlocked(): void
+    {
+        $this->assertSame([], $this->call('ajax_blocked')['blocked']);
+    }
+
+    public function testAjaxBlockedOnlyEverListsMyOwnBlocks(): void
+    {
+        $this->call('ajax_block', ['user_id' => 43]);
+
+        $this->actAs(43, [3]);
+        $out = $this->call('ajax_blocked');
+
+        $this->assertSame([], $out['blocked'], "someone else's blocks never show up in mine");
+    }
+
+    public function testAjaxBlockedRefusesASignedOutCaller(): void
+    {
+        $_SESSION = ['db_hits' => 0];
+        $this->core->session = &$_SESSION;
+
+        $out = $this->call('ajax_blocked');
+
+        $this->assertSame(401, $this->chat->response_status);
+        $this->assertFalse($out['ok']);
+    }
 }

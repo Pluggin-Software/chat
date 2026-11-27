@@ -41,6 +41,13 @@ final class Moderation
             return;
         }
 
+        // $other is never checked against user_registry: a row for an id
+        // that turns out not to be a real, live account only ever matters
+        // where a block is actually read (may_dm(), can_post(),
+        // Notifier::blocker_ids()), and those already require the OTHER
+        // side of the pair to be a real, active account before a block can
+        // change anything — an orphaned row here is simply never consulted.
+
         // blocking someone already blocked just stays blocked (INSERT
         // IGNORE over the (user_id, blocked_user_id) primary key — the
         // SQLite test double only speaks this, not ON DUPLICATE KEY)

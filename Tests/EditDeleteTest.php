@@ -170,6 +170,35 @@ final class EditDeleteTest extends TestCase
         $this->assertSame([], $this->bells->added);
     }
 
+    /**
+     * The server contract chat.js's client-side mention tokenizer relies
+     * on: an edit that posts the SAME mention back as a full
+     * "@[Name](user:id)" token (not just the bare rendered "@Name" the
+     * composer shows) keeps the mention row and rings no new bell, exactly
+     * as a first-time edit of a plain, unmentioned message would.
+     */
+    public function testEditPostingTheTokenFormKeepsTheMentionAndRingsNoNewBell(): void
+    {
+        $room = $this->room();
+        $messages = $this->messages();
+        $id = $messages->send($room, 'hi @[Ben Franklin](user:43)')['id'];
+        $this->assertSame([43], array_map('intval', array_column(
+            $this->db->select('SELECT user_id FROM chat_mentions WHERE message_id = :m', ['m' => $id]) ?: [],
+            'user_id'
+        )));
+        $this->bells->added = [];
+
+        $result = $messages->edit($id, 'hi there @[Ben Franklin](user:43), still here');
+
+        $this->assertTrue($result['ok']);
+        $this->assertSame([43], array_map('intval', array_column(
+            $this->db->select('SELECT user_id FROM chat_mentions WHERE message_id = :m', ['m' => $id]) ?: [],
+            'user_id'
+        )), 'the mention row survives the edit');
+        $this->assertSame('hi there @Ben Franklin, still here', $messages->message($id)['body']);
+        $this->assertSame([], $this->bells->added, 'the mention was already there, so no new bell');
+    }
+
     // --- delete -----------------------------------------------------------
 
     public function testTheAuthorCanDeleteTheirOwnMessage(): void

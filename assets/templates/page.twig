@@ -11,9 +11,19 @@
     <aside class="chat-list" aria-label="Conversations">
         <div class="chat-list-head">
             <h1 class="chat-list-title">Chat</h1>
-            <button type="button" class="chat-icon-btn chat-new-direct" title="New message" aria-label="New message">
-                <i class="fa-solid fa-plus" aria-hidden="true"></i>
-            </button>
+            <div class="chat-list-actions">
+                <button type="button" class="chat-icon-btn chat-new-direct" title="New message" aria-label="New message">
+                    <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                </button>
+                <div class="chat-list-menu">
+                    <button type="button" class="chat-icon-btn chat-list-menu-btn" title="More" aria-label="More" aria-haspopup="true" aria-expanded="false">
+                        <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
+                    </button>
+                    <ul class="chat-list-menu-items" role="menu" hidden>
+                        <li role="none"><button type="button" role="menuitem" data-list-menu="blocked">Blocked people</button></li>
+                    </ul>
+                </div>
+            </div>
         </div>
 
         <nav class="chat-list-body">
@@ -90,6 +100,17 @@
             <div class="chat-dialog-actions">
                 <button type="button" class="chat-btn chat-btn--quiet chat-start-cancel">Cancel</button>
                 <button type="button" class="chat-btn chat-start-go" disabled>Start</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="chat-blocked-dialog" role="dialog" aria-modal="true" aria-labelledby="chat-blocked-title" hidden>
+        <div class="chat-dialog-box">
+            <h2 id="chat-blocked-title" class="chat-dialog-title">Blocked people</h2>
+            <ul class="chat-blocked-list"></ul>
+            <p class="chat-blocked-empty" hidden>Nobody is blocked.</p>
+            <div class="chat-dialog-actions">
+                <button type="button" class="chat-btn chat-btn--quiet chat-blocked-close">Close</button>
             </div>
         </div>
     </div>
