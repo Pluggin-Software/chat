@@ -75,7 +75,9 @@ trait ChatHarness
         $this->chat->module_config = [
             'roles' => ['[Chat] Admin' => 900, '[Chat] Room Creator' => 901],
         ];
-        $this->chat->links = ['index' => '/chat'];
+        $this->chat->links = ['index' => '/chat', 'c' => '/chat/m~/c'];
+        $this->chat->get   = [];
+        $this->chat->post  = [];
     }
 
     protected function tearDownChat(): void

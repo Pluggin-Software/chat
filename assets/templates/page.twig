@@ -1,0 +1,96 @@
+{#
+  The chat page (Chat::rout_index / rout_c). Drawn once; assets/js/chat.js
+  fills the lists and the conversation from the ajax_ handlers and keeps them
+  current. Autoescaped (config.php). boot is JSON encoded in PHP with
+  JSON_HEX_TAG|AMP|APOS|QUOT, so it prints |raw and can never close the
+  script; open_name is text and prints bare.
+#}
+<div class="chat" data-chat>
+    <script type="application/json" id="chat-boot">{{ boot|raw }}</script>
+
+    <aside class="chat-list" aria-label="Conversations">
+        <div class="chat-list-head">
+            <h1 class="chat-list-title">Chat</h1>
+            <button type="button" class="chat-icon-btn chat-new-direct" title="New message" aria-label="New message">
+                <i class="fa-solid fa-plus" aria-hidden="true"></i>
+            </button>
+        </div>
+
+        <nav class="chat-list-body">
+            <h2 class="chat-list-heading">Rooms</h2>
+            <ul class="chat-list-items" data-list="rooms"></ul>
+            <p class="chat-list-empty" data-empty="rooms" hidden>No rooms yet.</p>
+            <button type="button" class="chat-link-btn chat-more-rooms" aria-expanded="false">More rooms</button>
+            <ul class="chat-list-items chat-browse" data-list="browse" hidden></ul>
+            {% if can_create_rooms %}
+                <a class="chat-link-btn chat-new-room" href="{{ new_room_link }}">New room</a>
+            {% endif %}
+
+            <h2 class="chat-list-heading">Direct messages</h2>
+            <ul class="chat-list-items" data-list="directs"></ul>
+            <p class="chat-list-empty" data-empty="directs" hidden>Nobody yet. Use + to message someone.</p>
+        </nav>
+    </aside>
+
+    <section class="chat-main" aria-label="Conversation">
+        <header class="chat-head">
+            <button type="button" class="chat-icon-btn chat-back" title="Back to conversations" aria-label="Back to conversations">
+                <i class="fa-solid fa-arrow-left" aria-hidden="true"></i>
+            </button>
+            <div class="chat-head-text">
+                <h2 class="chat-title">{{ open_name }}</h2>
+                <p class="chat-topic"></p>
+            </div>
+            <div class="chat-menu" hidden>
+                <button type="button" class="chat-icon-btn chat-menu-btn" title="More" aria-label="More" aria-haspopup="true" aria-expanded="false">
+                    <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
+                </button>
+                <ul class="chat-menu-items" role="menu" hidden>
+                    <li role="none"><button type="button" role="menuitem" data-menu="mute">
+                        <i class="fa-solid fa-bell-slash" aria-hidden="true"></i> <span>Mute</span>
+                    </button></li>
+                    <li role="none"><button type="button" role="menuitem" data-menu="leave">Leave</button></li>
+                </ul>
+            </div>
+        </header>
+
+        <div class="chat-empty">
+            <i class="fa-solid fa-comments" aria-hidden="true"></i>
+            <p>Pick a conversation, or use + to message someone.</p>
+        </div>
+
+        <div class="chat-log" role="log" aria-live="polite" aria-relevant="additions" hidden>
+            <div class="chat-earlier">
+                <button type="button" class="chat-link-btn chat-load-earlier" hidden>Load earlier messages</button>
+            </div>
+            <ol class="chat-messages"></ol>
+        </div>
+
+        <form class="chat-compose" method="post" action="" hidden>
+            {{ csrf_field }}
+            <label class="chat-sr" for="chat-body">Message</label>
+            <textarea id="chat-body" name="body" rows="1" maxlength="4000" placeholder="Write a message" autocomplete="off"></textarea>
+            <button type="submit" class="chat-send">Send</button>
+            <p class="chat-compose-note" role="status" aria-live="polite"></p>
+        </form>
+    </section>
+
+    <aside class="chat-thread" aria-label="Thread" hidden></aside>
+
+    <p class="chat-status" role="status" aria-live="polite" hidden>Reconnecting…</p>
+
+    <div class="chat-dialog" role="dialog" aria-modal="true" aria-labelledby="chat-start-title" hidden>
+        <div class="chat-dialog-box">
+            <h2 id="chat-start-title" class="chat-dialog-title">New message</h2>
+            <label class="chat-dialog-label" for="chat-start-q">To</label>
+            <div class="chat-chips" aria-live="polite"></div>
+            <input type="text" id="chat-start-q" class="chat-start-q" autocomplete="off" placeholder="Type a name" role="combobox" aria-expanded="false" aria-controls="chat-start-matches" aria-autocomplete="list">
+            <ul id="chat-start-matches" class="chat-start-matches" role="listbox"></ul>
+            <p class="chat-dialog-note" role="status"></p>
+            <div class="chat-dialog-actions">
+                <button type="button" class="chat-btn chat-btn--quiet chat-start-cancel">Cancel</button>
+                <button type="button" class="chat-btn chat-start-go" disabled>Start</button>
+            </div>
+        </div>
+    </div>
+</div>

@@ -143,11 +143,22 @@ final class Presenter
         $user_id = (int) ($row['user_id'] ?? 0);
         $deleted = ($row['deleted_at'] ?? null) !== null;
 
+        // the real names each @mention printed as, so the page can mark them
+        $mentions = [];
         if ($deleted) {
             $body = '';
         } else {
             $opened = $this->sealer->open((string) ($row['body'] ?? ''));
-            $body   = $opened === null ? self::UNREADABLE : $this->mention_text($opened);
+            if ($opened === null) {
+                $body = self::UNREADABLE;
+            } else {
+                $ids   = self::mention_ids($opened);
+                $names = $ids === [] ? [] : $this->names($ids);
+                $body  = $ids === [] ? $opened : self::render_mentions($opened, $names);
+                foreach ($ids as $id) {
+                    $mentions[] = $names[$id] ?? self::NOBODY;
+                }
+            }
         }
 
         $reactions = json_decode((string) ($row['reaction_counts'] ?? ''), true);
@@ -165,6 +176,7 @@ final class Presenter
             'reply_count'     => (int) ($row['reply_count'] ?? 0),
             'reactions'       => is_array($reactions) ? $reactions : [],
             'attachments'     => [],
+            'mentions'        => array_values(array_unique($mentions)),
         ];
     }
 
@@ -173,14 +185,14 @@ final class Presenter
      * the side list. A DM is named for the other person, an unnamed group
      * for everyone else in it.
      */
-    public function conversation(array $row): array
+    public function conversation(array $row, ?array $others = null): array
     {
         $id   = (int) ($row['chat_conversations_id'] ?? 0);
         $kind = (string) ($row['kind'] ?? '');
         $name = (string) ($row['name'] ?? '');
 
         if ($kind !== 'room' && $name === '') {
-            $others = $this->other_member_ids($id, $kind === 'dm');
+            $others ??= $this->other_member_ids($id, $kind === 'dm');
             $names  = $this->names($others);
             $list   = [];
             foreach ($others as $other) {
@@ -199,6 +211,59 @@ final class Presenter
             'muted'           => (bool) ($row['muted'] ?? false),
             'last_message_id' => (int) ($row['last_message_id'] ?? 0),
         ];
+    }
+
+    /**
+     * Several conversations for the side list, in two queries however many
+     * there are (the page polls it every few seconds): everyone else in the
+     * unnamed DMs and groups, then their names.
+     *
+     * @return list<array>
+     */
+    public function conversations(array $rows): array
+    {
+        $wanted = [];
+        foreach ($rows as $row) {
+            if (($row['kind'] ?? '') !== 'room' && (string) ($row['name'] ?? '') === '') {
+                $wanted[] = (int) ($row['chat_conversations_id'] ?? 0);
+            }
+        }
+
+        $others = [];
+        if ($wanted !== []) {
+            $params       = ['me' => $this->access->me()];
+            $placeholders = [];
+            foreach ($wanted as $i => $id) {
+                $placeholders[] = ':c' . $i;
+                $params['c' . $i] = $id;
+                $others[$id] = [];
+            }
+
+            $kinds = [];
+            foreach ($rows as $row) {
+                $kinds[(int) ($row['chat_conversations_id'] ?? 0)] = (string) ($row['kind'] ?? '');
+            }
+
+            foreach ($this->core->db->select(
+                'SELECT conversation_id, user_id, removed_at FROM chat_members
+                 WHERE user_id != :me AND conversation_id IN (' . implode(', ', $placeholders) . ')
+                 ORDER BY chat_members_id',
+                $params
+            ) ?: [] as $member) {
+                $c = (int) $member['conversation_id'];
+                // a DM keeps the other person's name after they leave; a group lists who is still in it
+                if ($member['removed_at'] === null || ($kinds[$c] ?? '') === 'dm') {
+                    $others[$c][] = (int) $member['user_id'];
+                }
+            }
+
+            $this->names(array_merge([], ...array_values($others)));
+        }
+
+        return array_map(
+            fn(array $row): array => $this->conversation($row, $others[(int) ($row['chat_conversations_id'] ?? 0)] ?? null),
+            $rows
+        );
     }
 
     /**

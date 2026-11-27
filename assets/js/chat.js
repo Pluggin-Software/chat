@@ -1,0 +1,1035 @@
+/*
+ * Chat: the page client (Chat 1.0.0).
+ *
+ * One IIFE, no framework. Everything the server sends is put on the page as
+ * text (textContent, createTextNode); nothing from the server ever goes
+ * through innerHTML. Every request is a POST through PostRouter
+ * (action=ajax, useclass=Chat) with jQuery, whose XHR csrf.js already signs
+ * with X-CSRF-Token. A request never carries a field named "id": PostRouter
+ * would call the handler with that value alone, so ids travel as
+ * conversation_id / up_to_id / before_id.
+ *
+ * The poll: every boot.poll_ms while the tab is visible, asking the open
+ * conversation for messages newer than state.after and ones changed since
+ * state.since, and the side list each time. A failure backs off
+ * 3 -> 6 -> 12 -> 30 s and says "Reconnecting…"; the first success resets it
+ * and, because the poll asks from the newest id held, catches up.
+ */
+(function ($) {
+    'use strict';
+
+    var root = document.querySelector('.chat[data-chat]');
+    var bootEl = document.getElementById('chat-boot');
+    if (!root || !bootEl || !$) {
+        return;
+    }
+
+    var boot = {};
+    try {
+        boot = JSON.parse(bootEl.textContent || '{}');
+    } catch (e) {
+        return;
+    }
+
+    var BACKOFF = [3000, 6000, 12000, 30000];
+    var NEAR_BOTTOM = 80;
+    var GROUP_GAP_MS = 5 * 60 * 1000;
+    var URL_SPLIT = /(\bhttps?:\/\/[^\s<]+)/;
+    var MENTION_TOKEN = /@\[([^\]]{1,80})\]\(user:(\d+)\)/g;
+
+    var state = {
+        open: 0,          // the open conversation, 0 for none
+        opening: 0,       // bumped by every open, so a late answer for an old one is dropped
+        after: 0,         // the newest message id held
+        since: '',        // the server_time of the last answer
+        oldest: 0,        // the oldest top-level id held (for "Load earlier")
+        hasEarlier: false,
+        loadingEarlier: false,
+        conv: null,       // the open conversation's header
+        list: [],
+        failures: 0,
+        timer: null,
+        polling: false,
+        stopped: false,
+        pendingSeq: 0
+    };
+
+    var el = {
+        rooms: root.querySelector('[data-list="rooms"]'),
+        directs: root.querySelector('[data-list="directs"]'),
+        browse: root.querySelector('[data-list="browse"]'),
+        roomsEmpty: root.querySelector('[data-empty="rooms"]'),
+        directsEmpty: root.querySelector('[data-empty="directs"]'),
+        moreRooms: root.querySelector('.chat-more-rooms'),
+        title: root.querySelector('.chat-title'),
+        topic: root.querySelector('.chat-topic'),
+        menu: root.querySelector('.chat-menu'),
+        menuBtn: root.querySelector('.chat-menu-btn'),
+        menuItems: root.querySelector('.chat-menu-items'),
+        empty: root.querySelector('.chat-empty'),
+        log: root.querySelector('.chat-log'),
+        messages: root.querySelector('.chat-messages'),
+        earlier: root.querySelector('.chat-load-earlier'),
+        compose: root.querySelector('.chat-compose'),
+        body: root.querySelector('.chat-compose textarea'),
+        send: root.querySelector('.chat-send'),
+        note: root.querySelector('.chat-compose-note'),
+        status: root.querySelector('.chat-status'),
+        dialog: root.querySelector('.chat-dialog'),
+        q: root.querySelector('.chat-start-q'),
+        matches: root.querySelector('.chat-start-matches'),
+        chips: root.querySelector('.chat-chips'),
+        go: root.querySelector('.chat-start-go'),
+        dialogNote: root.querySelector('.chat-dialog-note')
+    };
+
+    /* ------------------------------------------------------------ requests */
+
+    function call(method, data) {
+        return $.ajax({
+            url: (boot.links && boot.links.post) || '/',
+            type: 'POST',
+            dataType: 'json',
+            cache: false,
+            data: $.extend({action: 'ajax', useclass: 'Chat', usemethod: method}, data || {})
+        });
+    }
+
+    /** The refusal text the server sent, or a fallback. */
+    function refusal(xhr, fallback) {
+        var r = xhr && xhr.responseJSON;
+        return (r && typeof r.message === 'string' && r.message) ? r.message : fallback;
+    }
+
+    function signedOut() {
+        state.stopped = true;
+        clearTimeout(state.timer);
+        setStatus("You've been signed out. Reload the page to sign in again.");
+    }
+
+    function setStatus(text) {
+        el.status.textContent = text || '';
+        el.status.hidden = !text;
+    }
+
+    /* ---------------------------------------------------------------- poll */
+
+    function delay() {
+        if (state.failures === 0) {
+            return boot.poll_ms || 3000;
+        }
+        return BACKOFF[Math.min(state.failures, BACKOFF.length) - 1];
+    }
+
+    function schedule(ms) {
+        clearTimeout(state.timer);
+        if (state.stopped || document.hidden) {
+            return;
+        }
+        state.timer = setTimeout(poll, ms);
+    }
+
+    function poll() {
+        if (state.polling || state.stopped) {
+            return;
+        }
+        state.polling = true;
+
+        // while a conversation is still opening, ask only for the list
+        var asked = state.opening === 0 ? state.open : 0;
+
+        call('ajax_poll', {conversation_id: asked, after_id: state.after, since: state.since})
+            .done(function (r) {
+                recovered();
+                if (r.list) {
+                    renderList(r.list);
+                }
+                if (asked !== 0 && asked === state.open) {
+                    if (r.more) {
+                        openConversation(asked, true);
+                        return;
+                    }
+                    merge(r.messages || [], r.changed || []);
+                    state.since = r.server_time || state.since;
+                    markReadIfLooking();
+                }
+            })
+            .fail(function (xhr) {
+                if (xhr.status === 401) {
+                    signedOut();
+                } else if (xhr.status === 403 && asked !== 0) {
+                    recovered();
+                    if (asked === state.open) {
+                        closeConversation(refusal(xhr, ''));
+                    }
+                } else {
+                    state.failures++;
+                    setStatus('Reconnecting…');
+                }
+            })
+            .always(function () {
+                state.polling = false;
+                schedule(delay());
+            });
+    }
+
+    function recovered() {
+        if (state.failures > 0) {
+            state.failures = 0;
+            setStatus('');
+        }
+    }
+
+    document.addEventListener('visibilitychange', function () {
+        if (document.hidden) {
+            clearTimeout(state.timer);
+        } else {
+            clearTimeout(state.timer);
+            poll();
+        }
+    });
+
+    /* ----------------------------------------------------------- the list */
+
+    function conversationUrl(cid) {
+        return String(boot.links.conversation || '').replace(/\/$/, '') + '/' + cid;
+    }
+
+    function renderList(list) {
+        state.list = list;
+        var rooms = document.createDocumentFragment();
+        var directs = document.createDocumentFragment();
+        var nRooms = 0;
+        var nDirects = 0;
+
+        list.forEach(function (c) {
+            if (c.kind === 'room') {
+                rooms.appendChild(listItem(c));
+                nRooms++;
+            } else {
+                directs.appendChild(listItem(c));
+                nDirects++;
+            }
+        });
+
+        el.rooms.replaceChildren(rooms);
+        el.directs.replaceChildren(directs);
+        el.roomsEmpty.hidden = nRooms > 0;
+        el.directsEmpty.hidden = nDirects > 0;
+    }
+
+    function listItem(c) {
+        var li = document.createElement('li');
+        var a = document.createElement('a');
+        a.className = 'chat-list-link';
+        a.href = conversationUrl(c.id);
+        a.setAttribute('data-conversation', String(c.id));
+        if (c.id === state.open) {
+            a.classList.add('is-open');
+            a.setAttribute('aria-current', 'true');
+        }
+        // nothing to flag on the one I'm looking at (markReadIfLooking() catches the server up)
+        var unread = (c.id === state.open && !document.hidden) ? 0 : c.unread;
+        if (unread > 0) {
+            a.classList.add('is-unread');
+        }
+        if (c.muted) {
+            a.classList.add('is-muted');
+        }
+
+        var mark = document.createElement('span');
+        mark.className = 'chat-list-mark';
+        mark.setAttribute('aria-hidden', 'true');
+        mark.textContent = c.kind === 'room' ? '#' : '';
+        a.appendChild(mark);
+
+        var name = document.createElement('span');
+        name.className = 'chat-list-name';
+        name.textContent = c.name || 'Conversation';
+        a.appendChild(name);
+
+        if (c.muted) {
+            var m = document.createElement('i');
+            m.className = 'fa-solid fa-bell-slash chat-list-muted';
+            m.setAttribute('aria-hidden', 'true');
+            a.appendChild(m);
+        }
+
+        if (unread > 0) {
+            var badge = document.createElement('span');
+            badge.className = c.kind === 'room' ? 'chat-badge' : 'chat-dot';
+            badge.textContent = c.kind === 'room' ? (unread > 99 ? '99+' : String(unread)) : '';
+            var sr = document.createElement('span');
+            sr.className = 'chat-sr';
+            sr.textContent = unread + ' unread';
+            badge.appendChild(sr);
+            a.appendChild(badge);
+        }
+
+        li.appendChild(a);
+        return li;
+    }
+
+    function listEntry(cid) {
+        for (var i = 0; i < state.list.length; i++) {
+            if (state.list[i].id === cid) {
+                return state.list[i];
+            }
+        }
+        return null;
+    }
+
+    root.addEventListener('click', function (e) {
+        var link = e.target.closest('.chat-list-link[data-conversation]');
+        if (!link || e.metaKey || e.ctrlKey || e.shiftKey || e.button === 1) {
+            return;
+        }
+        e.preventDefault();
+        if (link.closest('[data-list="browse"]')) {
+            rejoin(parseInt(link.getAttribute('data-conversation'), 10));
+        } else {
+            openConversation(parseInt(link.getAttribute('data-conversation'), 10), false);
+        }
+    });
+
+    /* --------------------------------------------------------- More rooms */
+
+    el.moreRooms.addEventListener('click', function () {
+        var opening = el.browse.hidden;
+        el.moreRooms.setAttribute('aria-expanded', opening ? 'true' : 'false');
+        if (!opening) {
+            el.browse.hidden = true;
+            return;
+        }
+        call('ajax_browse_rooms', {}).done(function (r) {
+            var items = document.createDocumentFragment();
+            (r.rooms || []).forEach(function (c) {
+                items.appendChild(listItem(c));
+            });
+            if (!(r.rooms || []).length) {
+                var none = document.createElement('li');
+                none.className = 'chat-list-none';
+                none.textContent = 'No other rooms.';
+                items.appendChild(none);
+            }
+            el.browse.replaceChildren(items);
+            el.browse.hidden = false;
+        });
+    });
+
+    function rejoin(cid) {
+        call('ajax_rejoin', {conversation_id: cid}).done(function (r) {
+            el.browse.hidden = true;
+            el.moreRooms.setAttribute('aria-expanded', 'false');
+            renderList(r.list || []);
+            openConversation(cid, false);
+        });
+    }
+
+    /* ------------------------------------------------- open and close */
+
+    function openConversation(cid, keepUrl) {
+        if (!cid) {
+            return;
+        }
+        var ticket = ++state.opening;
+        state.open = cid;
+        state.after = 0;
+        state.since = '';
+        state.oldest = 0;
+        state.hasEarlier = false;
+        state.conv = null;
+
+        var known = listEntry(cid);
+        el.title.textContent = known ? known.name : el.title.textContent;
+        el.topic.textContent = known ? known.topic : '';
+        el.messages.replaceChildren();
+        el.empty.hidden = true;
+        el.log.hidden = false;
+        el.compose.hidden = false;
+        el.note.textContent = '';
+        el.earlier.hidden = true;
+        root.classList.add('chat--open');
+        markOpenInList();
+
+        if (!keepUrl && window.history && history.pushState) {
+            history.pushState({chat: cid}, '', conversationUrl(cid));
+        }
+
+        call('ajax_open', {conversation_id: cid})
+            .done(function (r) {
+                if (ticket !== state.opening) {
+                    return;
+                }
+                state.opening = 0;
+                showHeader(r.conversation);
+                var top = (r.messages || []).filter(isTop);
+                top.forEach(function (m) {
+                    el.messages.appendChild(messageNode(m));
+                });
+                state.after = maxId(r.messages || []);
+                state.oldest = top.length ? top[0].id : 0;
+                state.hasEarlier = !!r.has_earlier;
+                el.earlier.hidden = !state.hasEarlier;
+                state.since = r.server_time || '';
+                regroup();
+                scrollToEnd();
+                if (r.list) {
+                    renderList(r.list);
+                }
+                if (window.matchMedia && !window.matchMedia('(max-width: 720px)').matches && !el.body.disabled) {
+                    el.body.focus();
+                }
+            })
+            .fail(function (xhr) {
+                if (ticket !== state.opening) {
+                    return;
+                }
+                state.opening = 0;
+                if (xhr.status === 401) {
+                    signedOut();
+                    return;
+                }
+                closeConversation(refusal(xhr, "That conversation couldn't be opened — try again"));
+            });
+    }
+
+    /** Back to nothing open; text says why, when there is a reason. */
+    function closeConversation(text, fromHistory) {
+        state.opening++;
+        state.open = 0;
+        state.conv = null;
+        state.after = 0;
+        state.since = '';
+        root.classList.remove('chat--open');
+        el.title.textContent = '';
+        el.topic.textContent = '';
+        el.menu.hidden = true;
+        el.log.hidden = true;
+        el.compose.hidden = true;
+        el.messages.replaceChildren();
+        el.empty.hidden = false;
+        var p = el.empty.querySelector('p');
+        p.textContent = text || 'Pick a conversation, or use + to message someone.';
+        markOpenInList();
+        if (!fromHistory && window.history && history.pushState && location.pathname !== boot.links.index) {
+            history.pushState({chat: 0}, '', boot.links.index);
+        }
+    }
+
+    function showHeader(c) {
+        state.conv = c;
+        el.title.textContent = c.name || 'Conversation';
+        el.topic.textContent = c.topic || '';
+        el.topic.hidden = !c.topic;
+        el.menu.hidden = false;
+        setMuteLabel();
+        el.body.disabled = !c.can_post;
+        el.send.disabled = !c.can_post;
+        el.body.placeholder = c.can_post ? 'Write a message' : '';
+        el.note.textContent = c.can_post ? '' : (c.post_note || '');
+    }
+
+    function markOpenInList() {
+        Array.prototype.forEach.call(root.querySelectorAll('.chat-list-link'), function (a) {
+            var on = parseInt(a.getAttribute('data-conversation'), 10) === state.open;
+            a.classList.toggle('is-open', on);
+            if (on) {
+                a.setAttribute('aria-current', 'true');
+            } else {
+                a.removeAttribute('aria-current');
+            }
+        });
+    }
+
+    window.addEventListener('popstate', function () {
+        var base = String(boot.links.conversation || '').replace(/\/$/, '') + '/';
+        var path = location.pathname;
+        var cid = path.indexOf(base) === 0 ? parseInt(path.slice(base.length), 10) : 0;
+        if (cid > 0) {
+            openConversation(cid, true);
+        } else if (state.open) {
+            closeConversation('', true);
+        }
+    });
+
+    root.querySelector('.chat-back').addEventListener('click', function () {
+        closeConversation('');
+    });
+
+    /* --------------------------------------------------------- messages */
+
+    function isTop(m) {
+        return !m.parent_id;
+    }
+
+    function maxId(messages) {
+        var n = state.after;
+        messages.forEach(function (m) {
+            n = Math.max(n, m.id);
+        });
+        return n;
+    }
+
+    function findMessage(mid) {
+        return el.messages.querySelector('[data-message-id="' + String(parseInt(mid, 10)) + '"]');
+    }
+
+    function nearBottom() {
+        return el.log.scrollHeight - el.log.scrollTop - el.log.clientHeight < NEAR_BOTTOM;
+    }
+
+    function scrollToEnd() {
+        el.log.scrollTop = el.log.scrollHeight;
+    }
+
+    /**
+     * New messages go at the end (before any still sending); changed ones
+     * replace what the page holds. Thread replies are not drawn in the main
+     * log; their parent comes back changed with its new reply count.
+     */
+    function merge(fresh, changed) {
+        var stick = nearBottom();
+        var firstPending = el.messages.querySelector('.chat-msg--pending');
+
+        changed.concat(fresh).forEach(function (m) {
+            state.after = Math.max(state.after, m.id);
+            if (!isTop(m)) {
+                return;
+            }
+            var have = findMessage(m.id);
+            if (have) {
+                have.replaceWith(messageNode(m));
+            } else if (m.id > state.oldest || state.oldest === 0) {
+                el.messages.insertBefore(messageNode(m), firstPending);
+                if (state.oldest === 0) {
+                    state.oldest = m.id;
+                }
+            }
+        });
+
+        regroup();
+        if (stick && fresh.length) {
+            scrollToEnd();
+        }
+    }
+
+    function markReadIfLooking() {
+        var entry = listEntry(state.open);
+        if (document.hidden || !entry || !(entry.unread > 0)) {
+            return;
+        }
+        var cid = state.open;
+        call('ajax_mark_read', {conversation_id: cid, up_to_id: state.after}).done(function () {
+            var e = listEntry(cid);
+            if (e) {
+                e.unread = 0;
+                renderList(state.list);
+            }
+        });
+    }
+
+    /** A message as DOM nodes, every value from the server set as text. */
+    function messageNode(m) {
+        var li = document.createElement('li');
+        li.className = 'chat-msg' + (m.user_id === boot.me ? ' chat-msg--mine' : '');
+        li.setAttribute('data-message-id', String(m.id));
+        li.setAttribute('data-user', String(m.user_id));
+        li.setAttribute('data-created', m.created || '');
+
+        var head = document.createElement('div');
+        head.className = 'chat-msg-head';
+        var who = document.createElement('span');
+        who.className = 'chat-msg-name';
+        who.textContent = m.name;
+        head.appendChild(who);
+        var when = document.createElement('time');
+        when.className = 'chat-msg-time';
+        when.dateTime = m.created || '';
+        when.textContent = timeLabel(m.created);
+        head.appendChild(when);
+        li.appendChild(head);
+
+        var body = document.createElement('div');
+        body.className = 'chat-msg-body';
+        if (m.deleted) {
+            body.classList.add('chat-msg-body--gone');
+            body.textContent = 'This message was deleted.';
+        } else {
+            fillText(body, m.body, m.mentions || []);
+            if (m.edited) {
+                var ed = document.createElement('span');
+                ed.className = 'chat-msg-edited';
+                ed.textContent = ' (edited)';
+                body.appendChild(ed);
+            }
+        }
+        li.appendChild(body);
+
+        if (m.reply_count > 0) {
+            var replies = document.createElement('div');
+            replies.className = 'chat-msg-replies';
+            replies.textContent = m.reply_count === 1 ? '1 reply' : m.reply_count + ' replies';
+            li.appendChild(replies);
+        }
+
+        return li;
+    }
+
+    /** What I just typed, shown at once until the server answers. */
+    function pendingNode(text) {
+        var names = [];
+        var shown = text.replace(MENTION_TOKEN, function (all, label) {
+            names.push(label);
+            return '@' + label;
+        });
+        var draft = {user_id: boot.me, name: 'You', body: shown, mentions: names,
+            created: new Date().toISOString(), reply_count: 0};
+        draft.id = 0;
+        var li = messageNode(draft);
+        li.classList.add('chat-msg--pending');
+        li.removeAttribute('data-message-id');
+        li.setAttribute('data-pending', String(++state.pendingSeq));
+        var note = document.createElement('div');
+        note.className = 'chat-msg-sending';
+        note.textContent = 'sending…';
+        li.appendChild(note);
+        return li;
+    }
+
+    /**
+     * Text into nodes: links made links (split on URL_SPLIT, so a URL never
+     * passes through innerHTML), each @Name the server named marked.
+     */
+    function fillText(target, text, mentions) {
+        String(text).split(URL_SPLIT).forEach(function (part, i) {
+            if (part === '') {
+                return;
+            }
+            if (i % 2 === 1) {
+                // trailing punctuation belongs to the sentence, not the link
+                var tail = (part.match(/[.,!?;:)\]'"]+$/) || [''])[0];
+                var href = tail ? part.slice(0, -tail.length) : part;
+                var a = document.createElement('a');
+                a.href = href;
+                a.rel = 'noopener noreferrer nofollow';
+                a.target = '_blank';
+                a.textContent = href;
+                target.appendChild(a);
+                if (tail) {
+                    target.appendChild(document.createTextNode(tail));
+                }
+            } else {
+                fillMentions(target, part, mentions);
+            }
+        });
+    }
+
+    function fillMentions(target, text, mentions) {
+        var marks = mentions.filter(Boolean).map(function (n) {
+            return '@' + n;
+        }).sort(function (a, b) {
+            return b.length - a.length;
+        });
+        var rest = text;
+        while (rest !== '' && marks.length) {
+            var at = -1;
+            var mark = '';
+            marks.forEach(function (candidate) {
+                var i = rest.indexOf(candidate);
+                if (i !== -1 && (at === -1 || i < at)) {
+                    at = i;
+                    mark = candidate;
+                }
+            });
+            if (at === -1) {
+                break;
+            }
+            if (at > 0) {
+                target.appendChild(document.createTextNode(rest.slice(0, at)));
+            }
+            var span = document.createElement('span');
+            span.className = 'chat-mention';
+            span.textContent = mark;
+            target.appendChild(span);
+            rest = rest.slice(at + mark.length);
+        }
+        if (rest !== '') {
+            target.appendChild(document.createTextNode(rest));
+        }
+    }
+
+    function timeLabel(iso) {
+        var d = iso ? new Date(iso) : null;
+        if (!d || isNaN(d.getTime())) {
+            return '';
+        }
+        var time = d.toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+        if (d.toDateString() === new Date().toDateString()) {
+            return time;
+        }
+        return d.toLocaleDateString([], {month: 'short', day: 'numeric'}) + ', ' + time;
+    }
+
+    /** A run of messages from one person within a few minutes shows its name once. */
+    function regroup() {
+        var prev = null;
+        Array.prototype.forEach.call(el.messages.children, function (li) {
+            var same = prev
+                && prev.getAttribute('data-user') === li.getAttribute('data-user')
+                && Math.abs(Date.parse(li.getAttribute('data-created')) - Date.parse(prev.getAttribute('data-created'))) < GROUP_GAP_MS;
+            li.classList.toggle('chat-msg--cont', !!same);
+            prev = li;
+        });
+    }
+
+    /* ---------------------------------------------------- load earlier */
+
+    function loadEarlier() {
+        if (!state.open || !state.hasEarlier || state.loadingEarlier || !state.oldest) {
+            return;
+        }
+        state.loadingEarlier = true;
+        var cid = state.open;
+        var height = el.log.scrollHeight;
+        var top = el.log.scrollTop;
+
+        call('ajax_history', {conversation_id: cid, before_id: state.oldest})
+            .done(function (r) {
+                if (cid !== state.open) {
+                    return;
+                }
+                var page = (r.messages || []).filter(isTop);
+                var nodes = document.createDocumentFragment();
+                page.forEach(function (m) {
+                    if (!findMessage(m.id)) {
+                        nodes.appendChild(messageNode(m));
+                    }
+                });
+                el.messages.insertBefore(nodes, el.messages.firstChild);
+                if (page.length) {
+                    state.oldest = page[0].id;
+                }
+                state.hasEarlier = !!r.has_earlier;
+                el.earlier.hidden = !state.hasEarlier;
+                regroup();
+                // keep what was on screen where it was
+                el.log.scrollTop = el.log.scrollHeight - height + top;
+            })
+            .always(function () {
+                state.loadingEarlier = false;
+            });
+    }
+
+    el.log.addEventListener('scroll', function () {
+        if (el.log.scrollTop < NEAR_BOTTOM) {
+            loadEarlier();
+        }
+    });
+    el.earlier.addEventListener('click', loadEarlier);
+
+    /* --------------------------------------------------------- sending */
+
+    el.compose.addEventListener('submit', function (e) {
+        e.preventDefault();
+        send();
+    });
+
+    el.body.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+            e.preventDefault();
+            send();
+        }
+    });
+
+    el.body.addEventListener('input', autosize);
+
+    function autosize() {
+        el.body.style.height = 'auto';
+        el.body.style.height = Math.min(el.body.scrollHeight, 200) + 'px';
+    }
+
+    function send() {
+        var text = el.body.value;
+        if (!state.open || el.body.disabled || text.trim() === '') {
+            return;
+        }
+        var cid = state.open;
+        var pending = pendingNode(text);
+        el.messages.appendChild(pending);
+        regroup();
+        scrollToEnd();
+        el.body.value = '';
+        el.note.textContent = '';
+        autosize();
+
+        call('ajax_send', {conversation_id: cid, body: text})
+            .done(function (r) {
+                if (!pending.isConnected) {
+                    return;
+                }
+                if (r.message && !findMessage(r.message.id)) {
+                    pending.replaceWith(messageNode(r.message));
+                } else {
+                    pending.remove();
+                }
+                regroup();
+            })
+            .fail(function (xhr) {
+                pending.remove();
+                if (xhr.status === 401) {
+                    signedOut();
+                    return;
+                }
+                if (cid === state.open) {
+                    if (el.body.value === '') {
+                        el.body.value = text;
+                        autosize();
+                    }
+                    el.note.textContent = refusal(xhr, "Your message couldn't be sent — try again");
+                }
+            });
+    }
+
+    /* ------------------------------------------------------------ menu */
+
+    function setMuteLabel() {
+        var b = el.menuItems.querySelector('[data-menu="mute"] span');
+        b.textContent = state.conv && state.conv.muted ? 'Unmute' : 'Mute';
+    }
+
+    function closeMenu() {
+        el.menuItems.hidden = true;
+        el.menuBtn.setAttribute('aria-expanded', 'false');
+    }
+
+    el.menuBtn.addEventListener('click', function () {
+        var opening = el.menuItems.hidden;
+        el.menuItems.hidden = !opening;
+        el.menuBtn.setAttribute('aria-expanded', opening ? 'true' : 'false');
+    });
+
+    document.addEventListener('click', function (e) {
+        if (!e.target.closest('.chat-menu')) {
+            closeMenu();
+        }
+    });
+
+    el.menuItems.addEventListener('click', function (e) {
+        var item = e.target.closest('[data-menu]');
+        if (!item || !state.open) {
+            return;
+        }
+        closeMenu();
+        var cid = state.open;
+
+        if (item.getAttribute('data-menu') === 'mute') {
+            var muted = !(state.conv && state.conv.muted);
+            call('ajax_mute_conversation', {conversation_id: cid, muted: muted ? '1' : '0'}).done(function (r) {
+                if (state.conv && cid === state.open) {
+                    state.conv.muted = !!r.muted;
+                    setMuteLabel();
+                }
+                renderList(r.list || state.list);
+            });
+        } else if (item.getAttribute('data-menu') === 'leave') {
+            call('ajax_leave', {conversation_id: cid})
+                .done(function (r) {
+                    renderList(r.list || []);
+                    if (cid === state.open) {
+                        closeConversation('');
+                    }
+                })
+                .fail(function (xhr) {
+                    el.note.textContent = refusal(xhr, "You couldn't leave — try again");
+                });
+        }
+    });
+
+    /* ------------------------------------------- + : a DM or a group */
+
+    var picked = [];
+    var searchTimer = null;
+    var searchSeq = 0;
+
+    function openDialog() {
+        picked = [];
+        renderChips();
+        el.q.value = '';
+        el.matches.replaceChildren();
+        el.dialogNote.textContent = '';
+        el.dialog.hidden = false;
+        el.q.focus();
+    }
+
+    function closeDialog() {
+        el.dialog.hidden = true;
+        root.querySelector('.chat-new-direct').focus();
+    }
+
+    root.querySelector('.chat-new-direct').addEventListener('click', openDialog);
+    root.querySelector('.chat-start-cancel').addEventListener('click', closeDialog);
+
+    el.dialog.addEventListener('click', function (e) {
+        if (e.target === el.dialog) {
+            closeDialog();
+        }
+    });
+
+    el.dialog.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') {
+            closeDialog();
+        }
+    });
+
+    el.q.addEventListener('input', function () {
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(search, 250);
+    });
+
+    el.q.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            var first = el.matches.querySelector('[data-person]');
+            if (first) {
+                first.click();
+            } else if (picked.length && el.q.value.trim() === '') {
+                start();
+            }
+        } else if (e.key === 'Backspace' && el.q.value === '' && picked.length) {
+            picked.pop();
+            renderChips();
+        }
+    });
+
+    function search() {
+        var q = el.q.value.trim();
+        var ticket = ++searchSeq;
+        if (q === '') {
+            el.matches.replaceChildren();
+            el.q.setAttribute('aria-expanded', 'false');
+            return;
+        }
+        call('ajax_people', {q: q}).done(function (r) {
+            if (ticket !== searchSeq) {
+                return;
+            }
+            var items = document.createDocumentFragment();
+            var shown = 0;
+            (r.people || []).forEach(function (p) {
+                if (isPicked(p.id)) {
+                    return;
+                }
+                var li = document.createElement('li');
+                li.setAttribute('role', 'option');
+                var b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'chat-start-match';
+                b.setAttribute('data-person', String(p.id));
+                b.textContent = p.name;
+                li.appendChild(b);
+                items.appendChild(li);
+                shown++;
+            });
+            if (!shown) {
+                var none = document.createElement('li');
+                none.className = 'chat-start-none';
+                none.textContent = 'Nobody you can message by that name.';
+                items.appendChild(none);
+            }
+            el.matches.replaceChildren(items);
+            el.q.setAttribute('aria-expanded', 'true');
+        });
+    }
+
+    function isPicked(uid) {
+        return picked.some(function (p) {
+            return p.uid === uid;
+        });
+    }
+
+    el.matches.addEventListener('click', function (e) {
+        var b = e.target.closest('[data-person]');
+        if (!b) {
+            return;
+        }
+        picked.push({uid: parseInt(b.getAttribute('data-person'), 10), name: b.textContent});
+        renderChips();
+        el.q.value = '';
+        el.matches.replaceChildren();
+        el.q.setAttribute('aria-expanded', 'false');
+        el.q.focus();
+    });
+
+    function renderChips() {
+        var chips = document.createDocumentFragment();
+        picked.forEach(function (p, i) {
+            var chip = document.createElement('span');
+            chip.className = 'chat-chip';
+            chip.appendChild(document.createTextNode(p.name));
+            var x = document.createElement('button');
+            x.type = 'button';
+            x.className = 'chat-chip-remove';
+            x.setAttribute('aria-label', 'Remove ' + p.name);
+            x.setAttribute('data-chip', String(i));
+            x.textContent = '×';
+            chip.appendChild(x);
+            chips.appendChild(chip);
+        });
+        el.chips.replaceChildren(chips);
+        el.go.disabled = picked.length === 0;
+    }
+
+    el.chips.addEventListener('click', function (e) {
+        var x = e.target.closest('[data-chip]');
+        if (x) {
+            picked.splice(parseInt(x.getAttribute('data-chip'), 10), 1);
+            renderChips();
+            el.q.focus();
+        }
+    });
+
+    el.go.addEventListener('click', start);
+
+    function start() {
+        if (!picked.length) {
+            return;
+        }
+        el.go.disabled = true;
+        call('ajax_start', {user_ids: picked.map(function (p) { return p.uid; })})
+            .done(function (r) {
+                el.dialog.hidden = true;
+                renderList(r.list || []);
+                openConversation(r.conversation_id, false);
+            })
+            .fail(function (xhr) {
+                el.go.disabled = false;
+                if (xhr.status === 401) {
+                    signedOut();
+                    return;
+                }
+                el.dialogNote.textContent = refusal(xhr, "That conversation couldn't be started — try again");
+            });
+    }
+
+    /* ----------------------------------------------------------- start */
+
+    call('ajax_bootstrap', {})
+        .done(function (r) {
+            renderList(r.list || []);
+            if (boot.open_id > 0) {
+                openConversation(boot.open_id, true);
+            }
+        })
+        .fail(function (xhr) {
+            if (xhr.status === 401) {
+                signedOut();
+                return;
+            }
+            state.failures++;
+            setStatus('Reconnecting…');
+        })
+        .always(function () {
+            schedule(delay());
+        });
+})(window.jQuery);

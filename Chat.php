@@ -4,20 +4,63 @@ declare(strict_types=0);
 namespace estuaries_modules\Chat;
 
 use estuaries\Core;
+use estuaries\CoreNotifications;
+use estuaries\Flood;
 use estuaries\Modules;
 use estuaries\ModulesInterface;
+use estuaries\Search;
+use estuaries\Settings;
+use estuaries\Templater;
 
 /**
  * Chat: rooms, direct messages and small groups for any Estuaries site —
  * search, attachments, reactions and threads, with message text sealed with
- * the server's secrets.key. This is the scaffold (core 2.101.0 plan, task 2):
- * the tables, config and test harness every later task builds on. Routes,
- * writes and templates land in the tasks that follow.
+ * the server's secrets.key.
+ *
+ * This class is the request surface. The page (rout_index, rout_c) is drawn
+ * once and then kept current by assets/js/chat.js, which posts the ajax_
+ * handlers below every few seconds. Every rule about who may do what lives
+ * in Access; the handlers only ask it, then hand the work to Conversations,
+ * Messages and Presenter.
+ *
+ * Every handler:
+ *   - is listed in REQUEST_METHODS (PostRouter answers nothing else);
+ *   - opens with its own signed-in check (a Guest has no user_id and is
+ *     refused the same way), answering 401 JSON;
+ *   - refuses a conversation the caller cannot read with Access::NOT_THERE
+ *     and 403, the same words and code as for one that does not exist.
+ * Requests post conversation_id / message_id, never a field named `id`:
+ * PostRouter would call the handler with that value alone.
  */
 class Chat extends Modules implements ModulesInterface
 {
-    /** No request reaches anything here yet; later tasks add their names. */
-    public const REQUEST_METHODS = [];
+    public const REQUEST_METHODS = [
+        'ajax_bootstrap', 'ajax_open', 'ajax_history', 'ajax_poll', 'ajax_send',
+        'ajax_people', 'ajax_start', 'ajax_leave', 'ajax_mute_conversation',
+        'ajax_mark_read', 'ajax_browse_rooms', 'ajax_rejoin',
+    ];
+
+    /** Poll interval (core_settings chat_poll_seconds), seconds. */
+    public const POLL_DEFAULT = 3;
+    public const POLL_MIN     = 2;
+    public const POLL_MAX     = 30;
+
+    /** Attachment limit (chat_max_upload_mb) when nothing is set. */
+    public const UPLOAD_DEFAULT_MB = 10;
+
+    /** People the + dialog suggests at once. */
+    public const PEOPLE_LIMIT = 10;
+
+    /** Rows read to find PEOPLE_LIMIT the DM rule allows. */
+    private const PEOPLE_SCAN = 60;
+
+    private const SIGNED_OUT = 'Sign in to use chat.';
+
+    /** The HTTP status the last handler answered with (200 unless json_error() set one). */
+    public int $response_status = 200;
+
+    /** Collaborators, built once per instance; a test swaps one in by name. */
+    private array $parts = [];
 
     function __construct(Core $core, $get = [], $post = [], $session = [], $module_name = __CLASS__, $attachment_id = null, $alternate_url_up_to_module = null, $module_page_vars = null)
     {
@@ -55,11 +98,290 @@ class Chat extends Modules implements ModulesInterface
         return '';
     }
 
-    /** The module's home page. Built in a later task. */
-    public function rout_index()
+    /* ------------------------------------------------------------ pages */
+
+    /** /chat: the page, nothing open. */
+    public function rout_index($get = [], $post = [])
     {
-        return '';
+        return $this->page(0);
     }
+
+    /** /chat/m~/c/{id}: the page with that conversation open. */
+    public function rout_c($get = [], $post = [])
+    {
+        return $this->page(max(0, (int) ($get['id'] ?? 0)));
+    }
+
+    /* ------------------------------------------------------------- reads */
+
+    /** The side list. */
+    public function ajax_bootstrap($get = [], $post = [])
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        return $this->json(['ok' => true, 'list' => $this->side_list(), 'server_time' => self::now()]);
+    }
+
+    /**
+     * One conversation: its header, the latest page of messages, and my read
+     * position moved to the end of it. A room I left comes back onto my list
+     * (a link to it always works).
+     */
+    public function ajax_open($get = [], $post = [])
+    {
+        $a = $this->access();
+        if ($a->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        $id   = (int) ($post['conversation_id'] ?? 0);
+        $conv = $this->readable($id);
+        if ($conv === null) {
+            return $this->json_error(Access::NOT_THERE, 403);
+        }
+
+        if ($conv['kind'] === 'room') {
+            $mine = $a->member($id, $a->me());
+            if ($mine !== null && (int) ($mine['hidden'] ?? 0) === 1) {
+                $this->conversations()->rejoin($id);
+            }
+        }
+
+        // taken before the read, so the first poll misses nothing written during it
+        $server_time = self::now();
+        $messages    = $this->messages()->history($id);
+
+        $this->conversations()->mark_read($id, self::newest_id($messages));
+
+        return $this->json([
+            'ok'           => true,
+            'conversation' => $this->header($conv),
+            'messages'     => $messages,
+            'has_earlier'  => count($messages) >= Messages::PAGE,
+            'server_time'  => $server_time,
+            'list'         => $this->side_list(),
+        ]);
+    }
+
+    /** The page of messages before before_id (scrolling up). */
+    public function ajax_history($get = [], $post = [])
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        $id = (int) ($post['conversation_id'] ?? 0);
+        if ($this->readable($id) === null) {
+            return $this->json_error(Access::NOT_THERE, 403);
+        }
+
+        $messages = $this->messages()->history($id, max(0, (int) ($post['before_id'] ?? 0)));
+
+        return $this->json([
+            'ok'          => true,
+            'messages'    => $messages,
+            'has_earlier' => count($messages) >= Messages::PAGE,
+        ]);
+    }
+
+    /**
+     * What changed since the last poll: in the open conversation (if any),
+     * `messages` newer than after_id and `changed` ones the page already
+     * holds; `more` when too much changed and the page should reopen the
+     * conversation instead; and the side list every time.
+     */
+    public function ajax_poll($get = [], $post = [])
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        $id    = (int) ($post['conversation_id'] ?? 0);
+        $after = max(0, (int) ($post['after_id'] ?? 0));
+
+        $out = ['ok' => true, 'messages' => [], 'changed' => [], 'more' => false, 'server_time' => self::now()];
+
+        if ($id > 0) {
+            if ($this->readable($id) === null) {
+                return $this->json_error(Access::NOT_THERE, 403);
+            }
+
+            $changes = $this->messages()->changes($id, $after, (string) ($post['since'] ?? ''));
+            foreach ($changes['messages'] as $message) {
+                $out[$message['id'] > $after ? 'messages' : 'changed'][] = $message;
+            }
+            $out['more']        = (bool) $changes['more'];
+            $out['server_time'] = $changes['server_time'];
+        }
+
+        $out['list'] = $this->side_list();
+
+        return $this->json($out);
+    }
+
+    /** Up to PEOPLE_LIMIT people matching q whom I may message (the DM rule, blocks either way). */
+    public function ajax_people($get = [], $post = [])
+    {
+        $a = $this->access();
+        if ($a->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        $q = trim((string) ($post['q'] ?? ''));
+        if (!Search::has_terms($q)) {
+            return $this->json(['ok' => true, 'people' => []]);
+        }
+
+        // names live in `users`; whether the account is open, in user_registry
+        [$clause, $params] = Search::where($q, ['u.user_first', 'u.user_last']);
+        if ($clause === '') {
+            return $this->json(['ok' => true, 'people' => []]);
+        }
+
+        $rows = $this->core->db->select(
+            'SELECT u.user_id, u.user_first, u.user_last
+             FROM users u
+             JOIN user_registry r ON r.user_id = u.user_id
+             WHERE r.active = 1 AND r.deleted = 0 AND u.user_id != :me AND ' . $clause . '
+             ORDER BY u.user_first, u.user_last, u.user_id
+             LIMIT ' . self::PEOPLE_SCAN,
+            $params + ['me' => $a->me()]
+        ) ?: [];
+
+        $people = [];
+        foreach ($rows as $row) {
+            $uid = (int) $row['user_id'];
+            if (!$a->may_dm($uid)) {
+                continue;
+            }
+            $name     = trim($row['user_first'] . ' ' . $row['user_last']);
+            $people[] = ['id' => $uid, 'name' => $name !== '' ? $name : Presenter::NOBODY];
+            if (count($people) >= self::PEOPLE_LIMIT) {
+                break;
+            }
+        }
+
+        return $this->json(['ok' => true, 'people' => $people]);
+    }
+
+    /** Rooms I left and can still read ("More rooms"). */
+    public function ajax_browse_rooms($get = [], $post = [])
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        return $this->json([
+            'ok'    => true,
+            'rooms' => $this->presenter()->conversations($this->conversations()->browse_rooms()),
+        ]);
+    }
+
+    /* ------------------------------------------------------------ writes */
+
+    public function ajax_send($get = [], $post = [])
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        $id     = (int) ($post['conversation_id'] ?? 0);
+        $result = $this->messages()->send(
+            $id,
+            (string) ($post['body'] ?? ''),
+            max(0, (int) ($post['parent_id'] ?? 0)),
+            array_map('intval', (array) ($post['attachment_ids'] ?? []))
+        );
+
+        if (!$result['ok']) {
+            return $this->json_error($result['message'], $result['message'] === Access::NOT_THERE ? 403 : 400);
+        }
+
+        return $this->json(['ok' => true, 'message' => $this->messages()->message((int) $result['id'])]);
+    }
+
+    /** A DM with one person, or a new group with two to eight. */
+    public function ajax_start($get = [], $post = [])
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        $result = $this->conversations()->start_direct((array) ($post['user_ids'] ?? []));
+        if (!$result['ok']) {
+            return $this->json_error($result['message']);
+        }
+
+        return $this->json(['ok' => true, 'conversation_id' => (int) $result['id'], 'list' => $this->side_list()]);
+    }
+
+    public function ajax_leave($get = [], $post = [])
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        $result = $this->conversations()->leave((int) ($post['conversation_id'] ?? 0));
+        if (!$result['ok']) {
+            return $this->json_error($result['message'], $result['message'] === Access::NOT_THERE ? 403 : 400);
+        }
+
+        return $this->json(['ok' => true, 'list' => $this->side_list()]);
+    }
+
+    public function ajax_rejoin($get = [], $post = [])
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        $id     = (int) ($post['conversation_id'] ?? 0);
+        $result = $this->conversations()->rejoin($id);
+        if (!$result['ok']) {
+            return $this->json_error($result['message'], 403);
+        }
+
+        return $this->json(['ok' => true, 'conversation_id' => $id, 'list' => $this->side_list()]);
+    }
+
+    /** muted=1 stops this conversation's bells for me (an @mention still rings); muted=0 starts them. */
+    public function ajax_mute_conversation($get = [], $post = [])
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        $id = (int) ($post['conversation_id'] ?? 0);
+        if ($this->readable($id) === null) {
+            return $this->json_error(Access::NOT_THERE, 403);
+        }
+
+        $muted = (string) ($post['muted'] ?? '1') === '1';
+        $this->conversations()->set_muted($id, $muted);
+
+        return $this->json(['ok' => true, 'muted' => $muted, 'list' => $this->side_list()]);
+    }
+
+    /** Read up to up_to_id (never backward), clearing my bells for the conversation. */
+    public function ajax_mark_read($get = [], $post = [])
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        $id = (int) ($post['conversation_id'] ?? 0);
+        if ($this->readable($id) === null) {
+            return $this->json_error(Access::NOT_THERE, 403);
+        }
+
+        $this->conversations()->mark_read($id, max(0, (int) ($post['up_to_id'] ?? 0)));
+
+        return $this->json(['ok' => true]);
+    }
+
+    /* ------------------------------------------------------------- cron */
 
     /**
      * config.php's declared daily cron job (Cron::declared() resolves the
@@ -69,5 +391,181 @@ class Chat extends Modules implements ModulesInterface
     public function cron_retention(): string
     {
         return '';
+    }
+
+    /* ---------------------------------------------------------- helpers */
+
+    private function page(int $open_id): string
+    {
+        $a = $this->access();
+        if ($a->me() < 1) {
+            return $this->login_prompt('Sign in to use chat.');
+        }
+
+        // the open conversation's name is drawn at once; chat.js fills in the rest
+        $open = $open_id > 0 ? $this->readable($open_id) : null;
+
+        $index = (string) ($this->links['index'] ?? '/chat');
+        $boot  = [
+            'me'               => $a->me(),
+            'poll_ms'          => $this->poll_seconds() * 1000,
+            'open_id'          => $open_id,
+            'can_create_rooms' => $a->may_create_rooms(),
+            'is_admin'         => $a->is_chat_admin(),
+            'gifs_on'          => Settings::get($this->core, 'chat_gifs') === '1',
+            'max_upload_mb'    => $this->max_upload_mb(),
+            'links'            => [
+                'index'        => $index,
+                'conversation' => (string) ($this->links['c'] ?? rtrim($index, '/') . '/m~/c'),
+                'post'         => '/',
+            ],
+        ];
+
+        return Templater::fill_template($this->module_path . '/assets/templates/page.twig', null, [
+            'boot'             => json_encode($boot, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT),
+            'open_name'        => $open !== null ? $this->presenter()->conversation($open)['name'] : '',
+            'can_create_rooms' => $boot['can_create_rooms'],
+            // the Rooms screen (m~/manage/rooms) is built with the admin screens
+            'new_room_link'    => (string) preg_replace('#/c$#', '', $boot['links']['conversation']) . '/manage/rooms',
+        ]);
+    }
+
+    /** The side list as the page shows it. */
+    private function side_list(): array
+    {
+        return $this->presenter()->conversations($this->conversations()->list_for_me());
+    }
+
+    /** The open conversation's header: the side-list fields plus what I may do in it. */
+    private function header(array $conv): array
+    {
+        $a    = $this->access();
+        $id   = (int) $conv['chat_conversations_id'];
+        $mine = $a->member($id, $a->me());
+
+        $conv['muted'] = (int) ($mine['muted'] ?? 0);
+        $can_post      = $a->can_post($conv);
+
+        return $this->presenter()->conversation($conv) + [
+            'can_post'     => $can_post,
+            'post_note'    => $can_post ? '' : $this->messages()->why_not($conv),
+            'can_moderate' => $a->can_moderate($conv),
+            'link'         => rtrim((string) ($this->links['c'] ?? rtrim((string) ($this->links['index'] ?? '/chat'), '/') . '/m~/c'), '/') . '/' . $id,
+        ];
+    }
+
+    /** The conversation when I can read it; null when I cannot or it is not there (the same answer). */
+    private function readable(int $id): ?array
+    {
+        $a = $this->access();
+        if ($id < 1 || $a->me() < 1) {
+            return null;
+        }
+        $conv = $a->conversation($id);
+
+        return ($conv !== null && $a->can_read($conv)) ? $conv : null;
+    }
+
+    private function poll_seconds(): int
+    {
+        $set = Settings::get($this->core, 'chat_poll_seconds');
+        $s   = ($set === null || trim($set) === '') ? self::POLL_DEFAULT : (int) $set;
+
+        return max(self::POLL_MIN, min(self::POLL_MAX, $s));
+    }
+
+    private function max_upload_mb(): int
+    {
+        $set = Settings::get($this->core, 'chat_max_upload_mb');
+        $mb  = ($set === null || trim($set) === '') ? self::UPLOAD_DEFAULT_MB : (int) $set;
+
+        return $mb > 0 ? $mb : self::UPLOAD_DEFAULT_MB;
+    }
+
+    /** The newest top-level id in a page of presented messages, 0 for none. */
+    private static function newest_id(array $messages): int
+    {
+        $newest = 0;
+        foreach ($messages as $m) {
+            if ((int) $m['parent_id'] === 0) {
+                $newest = max($newest, (int) $m['id']);
+            }
+        }
+
+        return $newest;
+    }
+
+    private function json(array $data): string
+    {
+        $this->response_status = 200;
+        if (!headers_sent()) {
+            header('Content-Type: application/json; charset=utf-8');
+        }
+
+        return (string) json_encode($data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+    }
+
+    private function json_error(string $msg, int $status = 400): string
+    {
+        $this->response_status = $status;
+        if (!headers_sent()) {
+            http_response_code($status);
+            header('Content-Type: application/json; charset=utf-8');
+        }
+
+        return (string) json_encode(['ok' => false, 'message' => $msg], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    }
+
+    private static function now(): string
+    {
+        return date('Y-m-d H:i:s');
+    }
+
+    /* ---------------------------------------------------- collaborators */
+
+    private function part(string $name, callable $make): object
+    {
+        return $this->parts[$name] ??= $make();
+    }
+
+    private function access(): Access
+    {
+        return $this->part('access', fn() => new Access($this->core, (array) ($this->module_config['roles'] ?? [])));
+    }
+
+    private function sealer(): Sealer
+    {
+        return $this->part('sealer', fn() => new Sealer($this->core->config_root));
+    }
+
+    private function conversations(): Conversations
+    {
+        return $this->part('conversations', fn() => new Conversations($this->core, $this->access(), $this->bells()));
+    }
+
+    private function messages(): Messages
+    {
+        return $this->part('messages', fn() => new Messages($this->core, $this->access(), $this->sealer(), $this->flood(), $this->notifier()));
+    }
+
+    private function presenter(): Presenter
+    {
+        return $this->part('presenter', fn() => new Presenter($this->core, $this->sealer(), $this->access()));
+    }
+
+    private function notifier(): Notifier
+    {
+        return $this->part('notifier', fn() => new Notifier($this->core, $this->access(), (string) ($this->links['index'] ?? '/chat'), $this->bells()));
+    }
+
+    private function flood(): Flood
+    {
+        return $this->part('flood', fn() => new Flood($this->core->db));
+    }
+
+    /** null: Conversations and Notifier build a real CoreNotifications when they first need one. */
+    private function bells(): ?CoreNotifications
+    {
+        return $this->parts['bells'] ?? null;
     }
 }

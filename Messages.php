@@ -273,7 +273,7 @@ final class Messages
     }
 
     /** Why can_post() said no to someone who can read $conv, in the words the composer shows. */
-    private function why_not(array $conv): string
+    public function why_not(array $conv): string
     {
         if ($this->access->is_muted($this->access->me())) {
             return "You've been muted";

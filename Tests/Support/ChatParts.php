@@ -26,6 +26,16 @@ trait ChatParts
         $this->flood = new MemoryFlood();
     }
 
+    /**
+     * Hands Chat (the orchestrator) the same recording bells and in-memory
+     * flood counter, so its handlers never reach a real CoreNotifications.
+     */
+    protected function wireChat(): void
+    {
+        (new \ReflectionProperty(\estuaries_modules\Chat\Chat::class, 'parts'))
+            ->setValue($this->chat, ['bells' => $this->bells, 'flood' => $this->flood]);
+    }
+
     protected function access(): Access
     {
         return new Access($this->core, $this->chat->module_config['roles']);
