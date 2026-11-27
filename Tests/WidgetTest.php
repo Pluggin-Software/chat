@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace estuaries_modules\Chat\Tests;
 
+use estuaries\Guest;
 use estuaries\Settings;
 use estuaries_modules\Chat\Chat;
 use estuaries_modules\Chat\Tests\Support\ChatHarness;
@@ -13,15 +14,30 @@ use PHPUnit\Framework\TestCase;
  * The dashboard widget (Chat::widget(), Task 7): the unread rows it shows,
  * the count in its header, the five-row cap, that a conversation I cannot
  * read never appears, that a preview is the opened text (never the sealed
- * `esx2:` body), the empty state, and the DM/mention marker. Built over
- * ChatHarness/ChatParts the same way EndpointsTest and ConversationsTest
- * are — real messages through Messages::send() so a preview is opened from
- * a body actually sealed with this test's own Sealer.
+ * `esx2:` body) and names a deleted latest message rather than printing a
+ * bare "Name: ", the empty state, and the DM/mention marker (with its own
+ * text for a screen reader, not just a title on an aria-hidden dot). Built
+ * over ChatHarness/ChatParts the same way EndpointsTest and
+ * ConversationsTest are — real messages through Messages::send() so a
+ * preview is opened from a body actually sealed with this test's own
+ * Sealer. 'widget' is left out of RequestSurfaceTest's handlers() sweep
+ * (its refusal is '' with no status change, not that sweep's ajax_* 401
+ * JSON shape), so the signed-out and Guest refusals, each with the same
+ * "nothing was written" guarantee that sweep makes for every other
+ * handler, are this file's own testSignedOutGetsNothing /
+ * testAGuestGetsNothing.
  */
 final class WidgetTest extends TestCase
 {
     use ChatHarness;
     use ChatParts;
+
+    /** Every table a handler could write (RequestSurfaceTest::TABLES, kept with this file's own refusal tests). */
+    private const TABLES = [
+        'chat_conversations', 'chat_members', 'chat_messages', 'chat_tokens', 'chat_mentions',
+        'chat_reactions', 'chat_attachments', 'chat_blocks', 'chat_mutes', 'chat_reports',
+        'chat_export_log', 'chat_records_officers', 'core_flood', 'core_settings',
+    ];
 
     protected function setUp(): void
     {
@@ -47,9 +63,34 @@ final class WidgetTest extends TestCase
 
     public function testSignedOutGetsNothing(): void
     {
-        $this->actAs(0, []);
+        $_SESSION = ['db_hits' => 0];
+        $this->core->session = &$_SESSION;
+        $before = $this->counts();
 
         $this->assertSame('', $this->chat->widget());
+        $this->assertSame($before, $this->counts(), "widget() wrote something for a caller with no account");
+    }
+
+    public function testAGuestGetsNothing(): void
+    {
+        $_SESSION = ['db_hits' => 0];
+        $this->core->session = &$_SESSION;
+        Guest::start('chat_test', 5, ['label' => 'Visitor']);
+        $before = $this->counts();
+
+        $this->assertSame('', $this->chat->widget());
+        $this->assertSame($before, $this->counts(), "widget() wrote something for a Guest");
+    }
+
+    /** @return array<string,int> */
+    private function counts(): array
+    {
+        $counts = [];
+        foreach (self::TABLES as $table) {
+            $counts[$table] = (int) $this->db->select("SELECT COUNT(*) AS n FROM {$table}", [], true)['n'];
+        }
+
+        return $counts;
     }
 
     public function testCountIsConversationsWithUnreadNotMessages(): void
@@ -152,6 +193,33 @@ final class WidgetTest extends TestCase
         $this->assertStringNotContainsString($body, $html);
     }
 
+    public function testPreviewOfADeletedLatestMessageNamesItRatherThanLeavingItBlank(): void
+    {
+        $room = $this->room('Buoys');
+        $this->conversations()->mark_read($room, 0);
+
+        // the first message keeps the room unread (deleted ones don't count,
+        // Conversations::unread_counts()); the SECOND is the latest message
+        // the widget previews, and it is the one deleted.
+        $this->actAs(43, [3]);
+        $this->messages()->send($room, 'first, still unread');
+        $id = $this->messages()->send($room, 'oops wrong room')['id'];
+        // Messages::delete() isn't built until the stage-2 edit/delete task;
+        // the column it will set is already in the schema (Presenter reads
+        // deleted_at), so the test sets it directly.
+        $this->db->update(
+            'UPDATE chat_messages SET deleted_at = :now WHERE chat_messages_id = :id',
+            ['now' => date('Y-m-d H:i:s'), 'id' => $id]
+        );
+
+        $this->actAs(42, [3]);
+        $html = $this->chat->widget();
+
+        $this->assertStringContainsString('Ben Franklin: This message was deleted.', $html);
+        $this->assertStringNotContainsString('Ben Franklin: oops wrong room', $html);
+        $this->assertStringNotContainsString('esx2:', $html);
+    }
+
     public function testEmptyStateShowsTheTwoMostRecentConversationsLinked(): void
     {
         $a = $this->room('Buoys');
@@ -185,7 +253,7 @@ final class WidgetTest extends TestCase
         $this->assertStringNotContainsString('cw-recent', $html);
     }
 
-    public function testADmRowAlwaysCarriesTheMarker(): void
+    public function testADmRowAlwaysCarriesTheMarkerAndItsScreenReaderText(): void
     {
         $dm = $this->conversations()->start_direct([43])['id'];
 
@@ -196,6 +264,7 @@ final class WidgetTest extends TestCase
         $html = $this->chat->widget();
 
         $this->assertStringContainsString('cw-marker', $html);
+        $this->assertStringContainsString('<span class="cw-sr-only">direct message or mention</span>', $html);
     }
 
     public function testARoomRowIsMarkedOnlyAfterAnUnreadMentionOfMe(): void
@@ -209,6 +278,7 @@ final class WidgetTest extends TestCase
         $this->actAs(42, [3]);
         $plain = $this->chat->widget();
         $this->assertStringNotContainsString('cw-marker', $plain);
+        $this->assertStringNotContainsString('cw-sr-only', $plain);
 
         $this->actAs(43, [3]);
         $this->messages()->send($room, '@[Ada](user:42) look at this');
@@ -216,6 +286,7 @@ final class WidgetTest extends TestCase
         $this->actAs(42, [3]);
         $marked = $this->chat->widget();
         $this->assertStringContainsString('cw-marker', $marked);
+        $this->assertStringContainsString('<span class="cw-sr-only">direct message or mention</span>', $marked);
     }
 
     public function testRendersTheSharedFrameElements(): void

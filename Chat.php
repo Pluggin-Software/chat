@@ -439,7 +439,7 @@ class Chat extends Modules implements ModulesInterface
                 'id'      => $id,
                 'name'    => $p['name'],
                 'unread'  => $p['unread'],
-                'preview' => $message !== null ? self::preview_text($message['name'], $message['body']) : '',
+                'preview' => $message !== null ? self::preview_text($message['name'], $message['body'], (bool) $message['deleted']) : '',
                 'time'    => $message !== null ? $this->relative_time($message['created'], $zone) : '',
                 'marked'  => $p['kind'] === 'dm' || isset($marked[$id]),
                 'link'    => $this->conversation_link($id),
@@ -660,9 +660,18 @@ class Chat extends Modules implements ModulesInterface
         return $marked;
     }
 
-    /** "Dana: are we still on for the buoy run tomorrow afternoon…" */
-    private static function preview_text(string $name, string $body): string
+    /**
+     * "Dana: are we still on for the buoy run tomorrow afternoon…", or, for
+     * the latest message having been deleted, the same words chat.js shows
+     * in the conversation itself (assets/js/chat.js, "This message was
+     * deleted.") — never an empty, bare "Name: ".
+     */
+    private static function preview_text(string $name, string $body, bool $deleted): string
     {
+        if ($deleted) {
+            return $name . ': This message was deleted.';
+        }
+
         $truncated = mb_substr($body, 0, self::PREVIEW_CHARS);
         if (mb_strlen($body) > self::PREVIEW_CHARS) {
             $truncated .= '…';

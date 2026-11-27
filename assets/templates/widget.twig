@@ -20,7 +20,7 @@
             {% for r in rows %}
                 <li class="cw-row">
                     <a class="cw-row-link" href="{{ r.link }}">
-                        {% if r.marked %}<span class="cw-marker" title="Direct message or mention" aria-hidden="true"></span>{% endif %}
+                        {% if r.marked %}<span class="cw-marker" title="Direct message or mention" aria-hidden="true"></span><span class="cw-sr-only">direct message or mention</span>{% endif %}
                         <span class="cw-main">
                             <span class="cw-name">{{ r.name }}</span>
                             <span class="cw-preview">{{ r.preview }}</span>

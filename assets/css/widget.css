@@ -15,6 +15,9 @@
 
 .cw-widget .cw-marker { flex: 0 0 auto; width: 8px; height: 8px; margin-top: 5px; border-radius: 50%; background: #105460; }
 
+/* Visually hidden, read by a screen reader: the marker dot above is aria-hidden and carries only a hover title. */
+.cw-widget .cw-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+
 .cw-widget .cw-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .cw-widget .cw-name { font-weight: 700; font-size: 13.5px; overflow-wrap: anywhere; }
 .cw-widget .cw-preview { font-size: 12.5px; color: #4A626A; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
