@@ -91,7 +91,14 @@ final class RequestSurfaceTest extends TestCase
         sort($named);
         // 'widget' is the Dashboard's own batch call; chat.js never posts it.
         // 'rout_file' and 'rout_gif_preview' are page addresses (an <img src>, a download link), never posted.
-        $declared = array_values(array_diff(Chat::REQUEST_METHODS, ['widget', 'rout_file', 'rout_gif_preview']));
+        // 'ajax_mute' / 'ajax_unmute' / 'ajax_report_handle' are Task 14's
+        // moderation handlers for the admin screens Task 15 builds — chat.js
+        // itself never mutes anyone or handles a report, only reports one
+        // (ajax_report) and removes a member (ajax_member_remove, ajax_members_list).
+        $declared = array_values(array_diff(
+            Chat::REQUEST_METHODS,
+            ['widget', 'rout_file', 'rout_gif_preview', 'ajax_mute', 'ajax_unmute', 'ajax_report_handle']
+        ));
         sort($declared);
 
         $this->assertSame($declared, $named);

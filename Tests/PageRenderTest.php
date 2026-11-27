@@ -89,6 +89,31 @@ final class PageRenderTest extends TestCase
         $this->assertStringContainsString('&lt;b&gt;x&lt;/b&gt;', $html);
     }
 
+    public function testAnMQueryParamCarriesTheMessageIdToOpenBootOnly(): void
+    {
+        $room = $this->room();
+
+        $boot = self::boot($this->chat->rout_c(['id' => (string) $room, 'm' => '77'], []));
+
+        $this->assertSame($room, $boot['open_id']);
+        $this->assertSame(77, $boot['open_message_id']);
+    }
+
+    public function testAnMQueryParamIsIgnoredWithNoConversationOpen(): void
+    {
+        $boot = self::boot($this->chat->rout_c(['m' => '77'], []));
+
+        $this->assertSame(0, $boot['open_id']);
+        $this->assertSame(0, $boot['open_message_id']);
+    }
+
+    public function testTheBootDataDefaultsOpenMessageIdToZero(): void
+    {
+        $boot = self::boot($this->chat->rout_index([], []));
+
+        $this->assertSame(0, $boot['open_message_id']);
+    }
+
     public function testALinkToAConversationICannotReadNamesNothing(): void
     {
         $room = $this->room('Board secrets', '777', '777');

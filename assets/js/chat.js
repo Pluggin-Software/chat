@@ -121,6 +121,11 @@
         blockedList: root.querySelector('.chat-blocked-list'),
         blockedEmpty: root.querySelector('.chat-blocked-empty'),
         blockedClose: root.querySelector('.chat-blocked-close'),
+        membersItem: root.querySelector('[data-menu="members"]'),
+        membersDialog: root.querySelector('.chat-members-dialog'),
+        membersList: root.querySelector('.chat-members-list'),
+        membersEmpty: root.querySelector('.chat-members-empty'),
+        membersClose: root.querySelector('.chat-members-close'),
         searchQ: root.querySelector('.chat-search-q'),
         listSections: root.querySelector('[data-list-sections]'),
         searchResults: root.querySelector('[data-search-results]'),
@@ -625,6 +630,11 @@
         el.topic.hidden = !c.topic;
         el.menu.hidden = false;
         setMuteLabel();
+        if (el.membersItem) {
+            // a dm has nobody to remove (can_moderate there is a chat-admin-only
+            // special case with no roster to act on — Use Block instead)
+            el.membersItem.hidden = !(c.can_moderate && c.kind !== 'dm');
+        }
         mainComposer.applyPostability(c);
         threadComposer.applyPostability(c);
     }
@@ -844,8 +854,9 @@
     /**
      * The per-message ⋯ menu: Reply in thread on a top-level message shown
      * outside the thread pane, Edit and Delete on my own messages, Delete
-     * for a moderator on anyone's, and Block on someone else's — never
-     * window.confirm(), a small inline bar asks instead (confirmOnMessage()).
+     * for a moderator on anyone's, and Block / Report on someone else's —
+     * never window.confirm(), a small inline bar asks instead
+     * (confirmOnMessage() / reportOnMessage()).
      */
     function messageMenu(m, opts) {
         opts = opts || {};
@@ -884,6 +895,7 @@
         }
         if (!mine) {
             items.appendChild(msgMenuItem('block', 'Block ' + (m.name || 'this person')));
+            items.appendChild(msgMenuItem('report', 'Report'));
         }
         wrap.appendChild(items);
 
@@ -960,6 +972,8 @@
             });
         } else if (kind === 'unblock') {
             unblockPerson(uid, name, action);
+        } else if (kind === 'report') {
+            reportOnMessage(li, mid);
         }
     }
 
@@ -1004,6 +1018,73 @@
         });
 
         li.appendChild(bar);
+    }
+
+    /** Report's own inline bar: an optional reason, then Send — never window.confirm(). */
+    function reportOnMessage(li, mid) {
+        Array.prototype.forEach.call(root.querySelectorAll('.chat-msg-confirm'), function (bar) {
+            bar.remove();
+        });
+
+        var bar = document.createElement('div');
+        bar.className = 'chat-msg-confirm chat-msg-report';
+
+        var label = document.createElement('label');
+        label.className = 'chat-sr';
+        label.setAttribute('for', 'chat-report-reason-' + mid);
+        label.textContent = 'Reason (optional)';
+        bar.appendChild(label);
+
+        var input = document.createElement('input');
+        input.type = 'text';
+        input.id = 'chat-report-reason-' + mid;
+        input.className = 'chat-report-reason';
+        input.placeholder = 'Reason (optional)';
+        input.maxLength = 500;
+        bar.appendChild(input);
+
+        var send = document.createElement('button');
+        send.type = 'button';
+        send.className = 'chat-link-btn chat-msg-confirm-yes';
+        send.textContent = 'Send';
+        bar.appendChild(send);
+
+        var cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.className = 'chat-link-btn chat-msg-confirm-no';
+        cancel.textContent = 'Cancel';
+        bar.appendChild(cancel);
+
+        send.addEventListener('click', function (e) {
+            e.stopPropagation();
+            send.disabled = true;
+            reportMessage(mid, input.value, bar);
+        });
+        cancel.addEventListener('click', function (e) {
+            e.stopPropagation();
+            bar.remove();
+        });
+
+        li.appendChild(bar);
+        input.focus();
+    }
+
+    function reportMessage(mid, reason, bar) {
+        call('ajax_report', {message_id: mid, reason: reason || ''})
+            .done(function () {
+                bar.remove();
+                setStatus('Thanks — this was reported.');
+                setTimeout(function () { setStatus(''); }, 4000);
+            })
+            .fail(function (xhr) {
+                if (xhr.status === 401) {
+                    signedOut();
+                    return;
+                }
+                bar.remove();
+                setStatus(refusal(xhr, "That report couldn't be sent"));
+                setTimeout(function () { setStatus(''); }, 4000);
+            });
     }
 
     /* ----------------------------------------------------------- delete */
@@ -2568,6 +2649,89 @@
                 .fail(function (xhr) {
                     el.note.textContent = refusal(xhr, "You couldn't leave — try again");
                 });
+        } else if (item.getAttribute('data-menu') === 'members') {
+            openMembersDialog(cid);
+        }
+    });
+
+    /* ------------------------------------------------- members panel -- */
+
+    function openMembersDialog(cid) {
+        el.membersDialog.setAttribute('data-conversation', String(cid));
+        el.membersDialog.hidden = false;
+        call('ajax_members_list', {conversation_id: cid}).done(function (r) {
+            if (parseInt(el.membersDialog.getAttribute('data-conversation'), 10) === cid) {
+                renderMembersList(r.members || []);
+            }
+        });
+    }
+
+    function closeMembersDialog() {
+        el.membersDialog.hidden = true;
+    }
+
+    function renderMembersList(members) {
+        var items = document.createDocumentFragment();
+        members.forEach(function (m) {
+            var li = document.createElement('li');
+            li.className = 'chat-members-row';
+            li.setAttribute('data-user', String(m.user_id));
+            var name = document.createElement('span');
+            name.textContent = m.name;
+            li.appendChild(name);
+            if (m.user_id !== boot.me) {
+                var btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'chat-link-btn';
+                btn.textContent = 'Remove';
+                li.appendChild(btn);
+            }
+            items.appendChild(li);
+        });
+        el.membersList.replaceChildren(items);
+        el.membersEmpty.hidden = members.length > 0;
+    }
+
+    el.membersList.addEventListener('click', function (e) {
+        var btn = e.target.closest('button');
+        if (!btn) {
+            return;
+        }
+        var row = btn.closest('.chat-members-row');
+        var uid = parseInt(row.getAttribute('data-user'), 10);
+        var name = row.querySelector('span').textContent;
+        var cid = parseInt(el.membersDialog.getAttribute('data-conversation'), 10);
+
+        confirmOnMessage(row, 'Remove ' + name + '?', 'Remove', function () {
+            call('ajax_member_remove', {conversation_id: cid, user_id: uid})
+                .done(function () {
+                    row.remove();
+                    el.membersEmpty.hidden = el.membersList.children.length > 0;
+                    setStatus(name + ' was removed.');
+                    setTimeout(function () { setStatus(''); }, 4000);
+                })
+                .fail(function (xhr) {
+                    if (xhr.status === 401) {
+                        signedOut();
+                        return;
+                    }
+                    setStatus(refusal(xhr, "That person couldn't be removed"));
+                    setTimeout(function () { setStatus(''); }, 4000);
+                });
+        });
+    });
+
+    el.membersClose.addEventListener('click', closeMembersDialog);
+
+    el.membersDialog.addEventListener('click', function (e) {
+        if (e.target === el.membersDialog) {
+            closeMembersDialog();
+        }
+    });
+
+    el.membersDialog.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') {
+            closeMembersDialog();
         }
     });
 
@@ -2851,7 +3015,7 @@
         .done(function (r) {
             renderList(r.list || []);
             if (boot.open_id > 0) {
-                openConversation(boot.open_id, true);
+                openConversation(boot.open_id, true, boot.open_message_id || 0);
             }
         })
         .fail(function (xhr) {

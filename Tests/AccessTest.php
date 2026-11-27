@@ -297,6 +297,33 @@ final class AccessTest extends TestCase
         self::assertTrue($this->access()->can_moderate($conv));
     }
 
+    public function testCanModerateExtendsToAGroupsOwnAdminButNeverToADm(): void
+    {
+        // (conversation_id, user_id) is unique in production (chat_members.sql)
+        // but not enforced by the SQLite mirror, so 42's own row is added
+        // here, with its 'admin' role, rather than through insertGroup()
+        // (which would always add it as 'member') and then overwritten —
+        // that leaves two rows for the same pair and Access::member()'s
+        // single-row select silently turns into a list.
+        $group = $this->insertGroup([43, 44]);
+        $this->addMember($group, 42, 'admin');
+        $groupConv = $this->access()->conversation($group);
+
+        $this->actAs(43, [3]);
+        self::assertFalse($this->access()->can_moderate($groupConv), 'an ordinary group member does not moderate it');
+
+        $this->actAs(42, [3]);
+        self::assertTrue($this->access()->can_moderate($groupConv), 'the group admin moderates their own group');
+
+        $dm = $this->insertDm(42, 43);
+        $dmConv = $this->access()->conversation($dm);
+
+        self::assertFalse($this->access()->can_moderate($dmConv), 'a dm has no member role to moderate with');
+
+        $this->actAs(1, [self::CHAT_ADMIN_ROLE]);
+        self::assertTrue($this->access()->can_moderate($dmConv), 'a chat admin still moderates everything, dm included');
+    }
+
     // --- mutes --------------------------------------------------------
 
     public function testAMuteStopsCanPostButNotCanRead(): void

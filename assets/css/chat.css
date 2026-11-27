@@ -1220,7 +1220,8 @@
 /* ---------- + : new message ---------- */
 
 .chat-dialog,
-.chat-blocked-dialog {
+.chat-blocked-dialog,
+.chat-members-dialog {
     position: absolute;
     inset: 0;
     z-index: 10;
@@ -1348,7 +1349,8 @@
 
 /* ---------- blocked people ---------- */
 
-.chat-blocked-list {
+.chat-blocked-list,
+.chat-members-list {
     list-style: none;
     margin: 0;
     padding: 0;
@@ -1356,8 +1358,10 @@
     overflow-y: auto;
 }
 
-.chat-blocked-row {
+.chat-blocked-row,
+.chat-members-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
@@ -1365,14 +1369,37 @@
     border-bottom: 1px solid var(--chat-line);
 }
 
-.chat-blocked-row:last-child {
+/* the Remove confirm bar drops to its own line under the row it belongs to */
+.chat-members-row > .chat-msg-confirm {
+    flex: 1 0 100%;
+}
+
+.chat-blocked-row:last-child,
+.chat-members-row:last-child {
     border-bottom: 0;
 }
 
-.chat-blocked-empty {
+.chat-blocked-empty,
+.chat-members-empty {
     margin: 4px 0;
     color: var(--chat-muted);
     font-size: 0.9em;
+}
+
+/* ---------- report reason ---------- */
+
+.chat-msg-report {
+    flex-wrap: wrap;
+}
+
+.chat-report-reason {
+    flex: 1 1 160px;
+    min-width: 0;
+    padding: 5px 8px;
+    border: 1px solid var(--chat-line);
+    border-radius: 6px;
+    font: inherit;
+    font-size: 0.95em;
 }
 
 /* ---------- phone ---------- */

@@ -237,20 +237,32 @@ final class Access
         return $this->other_member_id((int) ($conv['chat_conversations_id'] ?? 0), $this->me()) === null;
     }
 
-    /** Chat admin, or (rooms only) a member whose own role is 'admin'. */
+    /**
+     * Chat admin, or a member whose own role is 'admin' — rooms (its
+     * creator, or anyone a room admin promotes) and groups (whoever started
+     * it, Conversations::start_direct()'s only 'admin' row for a group).
+     * A dm has no member role at all, so only a chat admin moderates one.
+     */
     public function can_moderate(array $conv): bool
     {
         if ($this->is_chat_admin()) {
             return true;
         }
 
-        if ((string) ($conv['kind'] ?? '') !== 'room') {
+        $kind = (string) ($conv['kind'] ?? '');
+        if ($kind !== 'room' && $kind !== 'group') {
             return false;
         }
 
         $member = $this->member((int) ($conv['chat_conversations_id'] ?? 0), $this->me());
 
         return $member !== null && ($member['role'] ?? '') === 'admin';
+    }
+
+    /** The resolved id of the '[Chat] Admin' role, 0 if unresolved. */
+    public function chat_admin_role_id(): int
+    {
+        return (int) ($this->chat_roles['[Chat] Admin'] ?? 0);
     }
 
     public function is_blocked_between(int $a, int $b): bool

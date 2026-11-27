@@ -74,6 +74,7 @@
                     <li role="none"><button type="button" role="menuitem" data-menu="mute">
                         <i class="fa-solid fa-bell-slash" aria-hidden="true"></i> <span>Mute</span>
                     </button></li>
+                    <li role="none"><button type="button" role="menuitem" data-menu="members" hidden>Members</button></li>
                     <li role="none"><button type="button" role="menuitem" data-menu="leave">Leave</button></li>
                 </ul>
             </div>
@@ -164,6 +165,17 @@
             <p class="chat-blocked-empty" hidden>Nobody is blocked.</p>
             <div class="chat-dialog-actions">
                 <button type="button" class="chat-btn chat-btn--quiet chat-blocked-close">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="chat-members-dialog" role="dialog" aria-modal="true" aria-labelledby="chat-members-title" hidden>
+        <div class="chat-dialog-box">
+            <h2 id="chat-members-title" class="chat-dialog-title">Members</h2>
+            <ul class="chat-members-list"></ul>
+            <p class="chat-members-empty" hidden>Nobody here.</p>
+            <div class="chat-dialog-actions">
+                <button type="button" class="chat-btn chat-btn--quiet chat-members-close">Close</button>
             </div>
         </div>
     </div>

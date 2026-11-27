@@ -44,6 +44,8 @@ class Chat extends Modules implements ModulesInterface
         'ajax_edit', 'ajax_delete', 'ajax_block', 'ajax_unblock', 'ajax_blocked',
         'ajax_search', 'ajax_members', 'ajax_upload', 'rout_file', 'ajax_react',
         'ajax_thread', 'ajax_gif_search', 'ajax_gif_pick', 'rout_gif_preview',
+        'ajax_report', 'ajax_member_remove', 'ajax_mute', 'ajax_unmute',
+        'ajax_report_handle', 'ajax_members_list',
     ];
 
     /** Poll interval (core_settings chat_poll_seconds), seconds. */
@@ -123,10 +125,17 @@ class Chat extends Modules implements ModulesInterface
         return $this->page(0);
     }
 
-    /** /chat/m~/c/{id}: the page with that conversation open. */
+    /**
+     * /chat/m~/c/{id}: the page with that conversation open, optionally at
+     * one message in it (?m={message_id} — a report bell's link, built the
+     * same way a search result scrolls to one with ajax_open's around_id).
+     */
     public function rout_c($get = [], $post = [])
     {
-        return $this->page(max(0, (int) ($get['id'] ?? 0)));
+        return $this->page(
+            max(0, (int) ($get['id'] ?? 0)),
+            max(0, (int) ($get['m'] ?? $_GET['m'] ?? 0))
+        );
     }
 
     /**
@@ -828,6 +837,122 @@ class Chat extends Modules implements ModulesInterface
         return $this->json(['ok' => true, 'blocked' => $blocked]);
     }
 
+    /** Any reader flags a message for moderation; a reason is optional. */
+    public function ajax_report($get = [], $post = [])
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        $id     = (int) ($post['message_id'] ?? 0);
+        $result = $this->moderation()->report($id, (string) ($post['reason'] ?? ''));
+        if (!$result['ok']) {
+            return $this->json_error($result['message'], $result['message'] === Access::NOT_THERE ? 403 : 400);
+        }
+
+        return $this->json(['ok' => true]);
+    }
+
+    /** A moderator takes someone out of a room or group (never a dm — Use Block instead). */
+    public function ajax_member_remove($get = [], $post = [])
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        $result = $this->moderation()->remove_member(
+            (int) ($post['conversation_id'] ?? 0),
+            (int) ($post['user_id'] ?? 0)
+        );
+        if (!$result['ok']) {
+            return $this->json_error($result['message'], $result['message'] === Access::NOT_THERE ? 403 : 400);
+        }
+
+        return $this->json(['ok' => true]);
+    }
+
+    /** Live members of a room or group, named, for a moderator's Members panel. */
+    public function ajax_members_list($get = [], $post = [])
+    {
+        $a = $this->access();
+        if ($a->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        $id   = (int) ($post['conversation_id'] ?? 0);
+        $conv = $this->readable($id);
+        if ($conv === null) {
+            return $this->json_error(Access::NOT_THERE, 403);
+        }
+        if (!$a->can_moderate($conv)) {
+            return $this->json_error("You can't manage this conversation's members", 403);
+        }
+
+        $ids   = $this->conversations()->members($id);
+        $names = Presenter::lookup_names($this->core, $ids);
+
+        $members = [];
+        foreach ($ids as $uid) {
+            $members[] = ['user_id' => $uid, 'name' => $names[$uid] ?? Presenter::NOBODY];
+        }
+
+        return $this->json(['ok' => true, 'members' => $members]);
+    }
+
+    /** A chat admin mutes someone site-wide; null minutes means until lifted. */
+    public function ajax_mute($get = [], $post = [])
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        $minutes_raw = $post['minutes'] ?? null;
+        $minutes     = ($minutes_raw === null || $minutes_raw === '') ? null : (int) $minutes_raw;
+
+        $result = $this->moderation()->mute(
+            (int) ($post['user_id'] ?? 0),
+            $minutes,
+            (string) ($post['reason'] ?? '')
+        );
+        if (!$result['ok']) {
+            return $this->json_error($result['message'], 400);
+        }
+
+        return $this->json(['ok' => true]);
+    }
+
+    public function ajax_unmute($get = [], $post = [])
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        $result = $this->moderation()->unmute((int) ($post['user_id'] ?? 0));
+        if (!$result['ok']) {
+            return $this->json_error($result['message'], 400);
+        }
+
+        return $this->json(['ok' => true]);
+    }
+
+    /** A moderator of the message's conversation removes it or dismisses the report. */
+    public function ajax_report_handle($get = [], $post = [])
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        $result = $this->moderation()->handle_report(
+            (int) ($post['report_id'] ?? 0),
+            (string) ($post['action'] ?? '')
+        );
+        if (!$result['ok']) {
+            return $this->json_error($result['message'], $result['message'] === Access::NOT_THERE ? 403 : 400);
+        }
+
+        return $this->json(['ok' => true]);
+    }
+
     /* ------------------------------------------------------------- cron */
 
     /**
@@ -915,7 +1040,7 @@ class Chat extends Modules implements ModulesInterface
 
     /* ---------------------------------------------------------- helpers */
 
-    private function page(int $open_id): string
+    private function page(int $open_id, int $open_message_id = 0): string
     {
         $a = $this->access();
         if ($a->me() < 1) {
@@ -930,6 +1055,7 @@ class Chat extends Modules implements ModulesInterface
             'me'               => $a->me(),
             'poll_ms'          => $this->poll_seconds() * 1000,
             'open_id'          => $open_id,
+            'open_message_id'  => $open_id > 0 ? $open_message_id : 0,
             'can_create_rooms' => $a->may_create_rooms(),
             'is_admin'         => $a->is_chat_admin(),
             'gifs_on'          => $this->gifs()->enabled(),
@@ -1248,7 +1374,13 @@ class Chat extends Modules implements ModulesInterface
 
     private function moderation(): Moderation
     {
-        return $this->part('moderation', fn() => new Moderation($this->core, $this->access()));
+        return $this->part('moderation', fn() => new Moderation(
+            $this->core,
+            $this->access(),
+            (string) ($this->links['index'] ?? '/chat'),
+            $this->bells(),
+            $this->messages()
+        ));
     }
 
     private function search(): ChatSearch
