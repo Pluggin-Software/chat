@@ -1,0 +1,18 @@
+{#
+  Help (Chat::rout_guide): the user guide on screen, reached from the chat
+  page's list-header ⋯ menu. Reuses the manage screens' palette (.chat-manage)
+  without a tab row — Help has no second tab of its own. guide is the
+  already-rendered, already-escaped HTML from Chat::guide_html() (joined
+  guide-*.twig partials), so it prints |raw; everything else here is text.
+#}
+<div class="chat-manage" data-chat-manage>
+    <a class="chat-manage-back" href="{{ index_link }}">
+        <i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Back to chat
+    </a>
+
+    <div class="chat-manage-head">
+        <h1 class="chat-manage-title">Chat help</h1>
+    </div>
+
+    {{ guide|raw }}
+</div>

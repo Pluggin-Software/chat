@@ -76,6 +76,10 @@ trait ChatHarness
         $this->core->config_root = $this->scratch;
         $this->core->session    = &$_SESSION;
         $this->core->debug      = false;
+        // Read by Concerns\Guide's absolute links (a welcome email cannot
+        // use a site-relative href), the same property Conference's own
+        // harness sets.
+        $this->core->full_base_web_url = 'https://chat.example';
 
         $this->chat = (new ReflectionClass(Chat::class))->newInstanceWithoutConstructor();
         $this->chat->core          = $this->core;

@@ -39,6 +39,7 @@ use estuaries\Templater;
 class Chat extends Modules implements ModulesInterface
 {
     use Concerns\ManageScreens;
+    use Concerns\Guide;
 
     public const REQUEST_METHODS = [
         'ajax_bootstrap', 'ajax_open', 'ajax_history', 'ajax_poll', 'ajax_send',
@@ -154,6 +155,24 @@ class Chat extends Modules implements ModulesInterface
             max(0, (int) ($get['id'] ?? 0)),
             max(0, (int) ($get['m'] ?? $_GET['m'] ?? 0))
         );
+    }
+
+    /**
+     * /chat/m~/guide: the user guide on screen — reached from the list
+     * header's ⋯ menu — rendering the same sections the welcome email
+     * carries (Concerns\Guide::role_guide_html()), so the two never
+     * disagree. A signed-in reader gets the everyday section; a chat
+     * admin, a Room Creator, or a Super User (Access::may_create_rooms())
+     * gets the admin one as well.
+     */
+    public function rout_guide($get = [], $post = [])
+    {
+        $a = $this->access();
+        if ($a->me() < 1) {
+            return $this->login_prompt(self::SIGNED_OUT);
+        }
+
+        return $this->guide_screen($a->may_create_rooms() ? self::GUIDE_FULL : ['chat']);
     }
 
     /**
@@ -1295,6 +1314,7 @@ class Chat extends Modules implements ModulesInterface
             // the Rooms screen with the room form open (rout_manage_rooms)
             'new_room_link'    => $this->manage_link('rooms') . '/new',
             'export_action'    => $open_id > 0 ? $this->conversation_link($open_id) : $index,
+            'guide_link'       => (string) ($this->links['guide'] ?? rtrim($index, '/') . '/m~/guide'),
         ]);
     }
 

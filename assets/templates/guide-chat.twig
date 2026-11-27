@@ -1,0 +1,88 @@
+{# Guide partial: everyday chat, for everyone signed in. Rendered by
+   Chat::guide_html() (Concerns/Guide.php), mailed in the welcome email
+   (inline styles, no classes it depends on) and shown on screen at
+   {{ base_url }}/m~/guide. Every claim here is checked against the page as
+   it stands (1.0.0); update it when the page changes. #}
+<p style="margin:0 0 12px;">
+    Chat is at <a href="{{ base_url|e('html_attr') }}">{{ base_url|e }}</a>.
+    The left column lists your rooms and direct messages; pick one to open
+    it. <strong>+</strong> starts a new direct message or small group.
+</p>
+
+<h3 style="margin:24px 0 8px; font-size:16px;">Starting a direct message</h3>
+<p style="margin:0 0 12px;">
+    Select <strong>+</strong> above the list, type a name, and pick them from
+    the matches — add more than one name to start a small group instead. A
+    direct message you already have opens straight away; starting one with
+    the same person again just reopens it.
+</p>
+
+<h3 style="margin:24px 0 8px; font-size:16px;">Rooms</h3>
+<p style="margin:0 0 12px;">
+    A room is shared by everyone it's open to, like a channel. Rooms you can
+    read are listed under <strong>Rooms</strong>, with how many messages are
+    unread; <strong>More rooms</strong> shows other rooms you could join just
+    by opening them. Someone with the Room Creator role or a chat admin can
+    make a new one with the <strong>New room</strong> button.
+</p>
+
+<h3 style="margin:24px 0 8px; font-size:16px;">Writing a message</h3>
+<p style="margin:0 0 12px;">
+    Type in the box at the bottom and press <strong>Enter</strong> to send
+    (Shift+Enter for a new line). A link you paste becomes clickable. Type
+    <strong>@</strong> and a few letters of someone's name to mention them —
+    they are told about it even if they usually wouldn't be. The paperclip
+    attaches one or more files; the limit on size is set by whoever runs your
+    site. If a <strong>GIF</strong> button shows beside it, your site has
+    turned on GIF search — search and pick one to send it like any other
+    attachment.
+</p>
+
+<h3 style="margin:24px 0 8px; font-size:16px;">Editing and deleting your own messages</h3>
+<p style="margin:0 0 12px;">
+    Open the <strong>⋯</strong> menu on one of your own messages for
+    <strong>Edit</strong> or <strong>Delete</strong>. A deleted message shows
+    as "message deleted" to everyone who could see it; editing marks the
+    message as edited.
+</p>
+
+<h3 style="margin:24px 0 8px; font-size:16px;">Threads and reactions</h3>
+<p style="margin:0 0 12px;">
+    <strong>Reply in thread</strong>, in a message's <strong>⋯</strong> menu,
+    opens a side pane for back-and-forth on just that message without
+    filling up the main conversation. The small face-and-plus button beside
+    a message adds a reaction; select one of the eight to add or remove your
+    own.
+</p>
+
+<h3 style="margin:24px 0 8px; font-size:16px;">Search</h3>
+<p style="margin:0 0 12px;">
+    The search box above the list finds messages by whole word, in every
+    conversation you can read — searching "meet" will not find "meeting".
+    Selecting a result opens that message where it was sent.
+</p>
+
+<h3 style="margin:24px 0 8px; font-size:16px;">Muting, leaving and blocking</h3>
+<p style="margin:0 0 12px;">
+    A conversation's own <strong>⋯</strong> menu (next to its name at the
+    top) has <strong>Mute</strong>, which stops its notifications except for
+    an @mention, and, for a room, <strong>Leave</strong>, which takes it off
+    your list until you open it again. <strong>Export…</strong> there
+    downloads your own copy of that conversation as a CSV or PDF.
+</p>
+<p style="margin:0 0 12px;">
+    To stop hearing from someone, open the <strong>⋯</strong> menu on one of
+    their messages and choose <strong>Block</strong> — they can no longer
+    message you and you can no longer message them, either way. The list
+    header's own <strong>⋯</strong> menu has <strong>Blocked people</strong>,
+    where you can unblock someone later.
+</p>
+
+<h3 style="margin:24px 0 8px; font-size:16px;">Reporting a message</h3>
+<p style="margin:0 0 12px;">
+    <strong>Report</strong>, in a message's <strong>⋯</strong> menu, flags it
+    for whoever moderates that conversation (and, in a direct message or
+    group, your site's chat admins as well, since nobody else could act on
+    it). You may add a short reason. The message you reported is shown to
+    them as it read at that moment, even if it is later edited or deleted.
+</p>

@@ -27,6 +27,24 @@ $config = [
     // so SealedColumnsTest and DevSnapshot find them.
     'sealed'              => ['chat_messages' => ['body'], 'chat_attachments' => ['original_name'], 'chat_reports' => ['snapshot']],
     'admin_link'          => 'manage_settings',
+    // Sent when someone is granted [Chat] Admin or [Chat] Room Creator; the
+    // guide they read (Concerns/Guide.php) is the same one Help shows on
+    // screen, so the two never disagree. There is no guide_roles filter for
+    // the everyday "chat" section on purpose: anyone signed in can already
+    // use chat with no role at all, so a welcome email only makes sense for
+    // the two roles that add something to learn.
+    'welcome'             => [
+        'title'             => 'Chat',
+        'blurb'             => 'Rooms, direct messages and small groups, right on this site.',
+        // Deliberately empty: welcome-email.twig prints this straight into
+        // an href, and a site-relative path in an email resolves against
+        // the mail client's own document, not the site. role_guide_html()
+        // builds the absolute address itself, from the page it is mounted on.
+        'url'               => '',
+        'guide_method'      => 'role_guide_html',
+        'guide_roles'       => ['[Chat] Admin', '[Chat] Room Creator'],
+        'guide_takes_roles' => true,
+    ],
     'widget'              => ['title' => 'Chat', 'method' => 'widget'],
     'cron'                => ['chat_retention' => ['label' => 'Chat: delete messages past the retention setting',
                               'class' => 'Chat', 'method' => 'cron_retention', 'every' => 'daily 03:15']],

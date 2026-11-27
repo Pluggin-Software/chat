@@ -1,0 +1,90 @@
+{# Guide partial: running chat, for a chat admin, a Room Creator, or a
+   Super User. Rendered by Chat::guide_html() (Concerns/Guide.php). Every
+   claim here is checked against the manage screens as they stand (1.0.0);
+   update it when a screen changes. #}
+<h3 style="margin:24px 0 8px; font-size:16px;">Rooms</h3>
+<p style="margin:0 0 12px;">
+    <a href="{{ manage_url|e('html_attr') }}/manage/rooms">Rooms</a> (also
+    reached from <strong>New room</strong> on the chat page) lists every
+    room a chat admin may edit, or that you created as a Room Creator. A
+    room's <strong>Who can read</strong> and <strong>Who can post</strong>
+    are each a set of roles — tick none to leave it open to anyone signed
+    in. <strong>Archived</strong> keeps a room readable but stops new
+    messages in it.
+</p>
+
+<h3 style="margin:24px 0 8px; font-size:16px;">Settings</h3>
+<p style="margin:0 0 12px;">
+    <a href="{{ manage_url|e('html_attr') }}/manage/settings">Settings</a>
+    (chat admins only) sets who may start a direct message (people who
+    share a room, or anyone signed in), how long messages are kept, how
+    often the page checks for new ones, the largest file people can send,
+    and GIF search.
+</p>
+
+<h3 style="margin:24px 0 8px; font-size:16px;">Turning on GIFs</h3>
+<p style="margin:0 0 12px;">
+    Tick <strong>Let people search for GIFs in the composer</strong> on the
+    Settings screen and pick a rating (G or PG). It does nothing until an
+    Admin also adds a GIPHY API key under <strong>Admin → Integrations</strong>
+    — Settings says so, with a link there, while the key is missing. GIF
+    search uses GIPHY: a picture is fetched once, on the server, and stored
+    with your other messages, so the browser never contacts GIPHY and a
+    picked GIF survives even if GIPHY later removes it. <strong>Before
+    applying for a GIPHY production key, check GIPHY's own terms</strong> —
+    it requires their official "Powered by GIPHY" attribution wherever
+    results show.
+</p>
+
+<h3 style="margin:24px 0 8px; font-size:16px;">Moderation</h3>
+<p style="margin:0 0 12px;">
+    <a href="{{ manage_url|e('html_attr') }}/manage/reports">Reports</a> lists
+    what has been flagged — a chat admin sees every report; a room or group
+    admin sees reports on their own conversations. Each one shows the
+    message as it read when it was reported, even if it was later edited or
+    deleted. <strong>Remove</strong> handles a report by removing its
+    message; <strong>Dismiss</strong> closes it without acting. A room or
+    group's <strong>Members</strong> panel (its own <strong>⋯</strong> menu,
+    for a moderator) can also take someone out directly.
+</p>
+<p style="margin:0 0 12px;">
+    <a href="{{ manage_url|e('html_attr') }}/manage/mutes">Mutes</a> (chat
+    admins only) stops someone posting, editing or reacting anywhere in
+    chat — they can still read everything. Pick how long, or leave it until
+    you lift it yourself.
+</p>
+
+<h3 style="margin:24px 0 8px; font-size:16px;">Exporting a conversation</h3>
+<p style="margin:0 0 12px;">
+    Anyone can export a conversation they can read from its own
+    <strong>⋯</strong> menu. A room or group's moderators can export the
+    whole thing there too. Either way it downloads as a CSV or a PDF; a PDF
+    is capped at a few thousand messages, with CSV for anything longer.
+</p>
+
+<h3 style="margin:24px 0 8px; font-size:16px;">Retention</h3>
+<p style="margin:0 0 12px;">
+    The <strong>Keep messages for</strong> setting (blank means forever)
+    runs every night: anything older, with its files, reactions and
+    mentions, is deleted for good — the same as deleting it by hand. There
+    is no separate setting per room.
+</p>
+
+<h3 style="margin:24px 0 8px; font-size:16px;">For Super Users: records officers and the log</h3>
+<p style="margin:0 0 12px;">
+    Being a Super User or an Admin does not by itself let you export
+    someone else's direct messages. <strong>Records officers</strong>
+    (<a href="{{ manage_url|e('html_attr') }}/manage/officers">Super Users
+    only</a>) is where that is granted and revoked, one person at a time,
+    with a history of who held it and when. A records officer then has
+    their own <strong>Records export</strong> screen, open to any
+    conversation, direct messages included, which always asks for a reason
+    and, ticked by default, tells everyone who took part that a copy was
+    made.
+</p>
+<p style="margin:0 0 12px;">
+    <a href="{{ manage_url|e('html_attr') }}/manage/log">Export log</a> (Super
+    Users only) lists every export anyone has made — room, personal or
+    records — newest first. It is kept whole: nothing in Chat edits or
+    removes a row from it.
+</p>
