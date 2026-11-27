@@ -21,17 +21,10 @@ $config = [
                               'chat_mentions', 'chat_reactions', 'chat_attachments', 'chat_blocks',
                               'chat_mutes', 'chat_reports', 'chat_export_log', 'chat_records_officers'],
     'roles'               => ['[Chat] Admin', '[Chat] Room Creator'],
-    // Message bodies and attachment original names will be sealed with this
-    // server's secrets.key (Secrets) once Sealer.php writes them that way.
-    // NOT declared here yet on purpose (task 2 finding): SealedColumnsTest's
-    // owner-folder resolution (tests/Unit/Core/SealedColumnsTest.php) only
-    // checks web/core/modules/{owner} and web/modules/{owner}, never
-    // web/modules-added/{owner} — unlike SealedColumns::declared() itself,
-    // which already reads all three roots. Declaring 'sealed' here before
-    // that test is fixed makes it include() a config.php that is not where it
-    // looked and fail. Add this back, and fix that test, in the task that
-    // builds Sealer.php.
-    // 'sealed' => ['chat_messages' => ['body'], 'chat_attachments' => ['original_name']],
+    // Message bodies and attachment original names are sealed with this
+    // server's secrets.key (Secrets), never copied between servers in the
+    // clear. Declared here so SealedColumnsTest and DevSnapshot find them.
+    'sealed'              => ['chat_messages' => ['body'], 'chat_attachments' => ['original_name']],
     'admin_link'          => 'manage_settings',
     'widget'              => ['title' => 'Chat', 'method' => 'widget'],
     'cron'                => ['chat_retention' => ['label' => 'Chat: delete messages past the retention setting',
