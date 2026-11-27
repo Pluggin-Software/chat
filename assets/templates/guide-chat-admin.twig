@@ -45,7 +45,12 @@
     deleted. <strong>Remove</strong> handles a report by removing its
     message; <strong>Dismiss</strong> closes it without acting. A room or
     group's <strong>Members</strong> panel (its own <strong>⋯</strong> menu,
-    for a moderator) can also take someone out directly.
+    for a moderator) can also take someone out directly. A report in a
+    direct message or a group is also told to every chat admin, since
+    nobody else there could act on it — and until somebody holds
+    <strong>[Chat] Admin</strong>, it goes to every active Super User
+    instead, so a new site is never left with reports nobody is told
+    about.
 </p>
 <p style="margin:0 0 12px;">
     <a href="{{ manage_url|e('html_attr') }}/manage/mutes">Mutes</a> (chat

@@ -29,7 +29,7 @@ use estuaries\Search;
  * Every export writes its chat_export_log row BEFORE the file is built; if
  * that insert fails, no file is made. chat_export_log is insert only:
  * nothing here or anywhere in the module updates or deletes it
- * (ExportsTest::testNothingUpdatesOrDeletesTheExportLog), Retention
+ * (ExportsTest::testOnlyExportsInsertsOrSelectsTheLog), Retention
  * included.
  *
  * Messages are read PAGE at a time and presented by Presenter, so a body

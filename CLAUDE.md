@@ -172,8 +172,11 @@ body at report time is sealed into the report's own `snapshot` column, and
 **every chat admin hears about every report**, in any conversation, even
 one they cannot otherwise read — a DM or group whose only admin wrote the
 reported message would otherwise reach nobody who could act on it.
-Handling a report (remove or dismiss) closes every other open report on
-the same message too and clears their bells.
+**If nobody holds `[Chat] Admin`, the bell escalates to every active Super
+User instead** (`Moderation::report_recipients()`'s `$escalation`, backed
+by `super_user_ids()`) — a site with the role not yet granted still has
+somebody to act on a report. Handling a report (remove or dismiss) closes
+every other open report on the same message too and clears their bells.
 
 `Messages::delete_as_moderator()` is narrow on purpose: it is called **only
 from `Moderation::handle_report()`**, never directly from a handler — a
@@ -198,11 +201,13 @@ starts a new stint.
 `chat_export_log` is **append-only**: every export writes its log row
 *before* the file is built (so a failed insert means no file), and nothing
 anywhere in the module updates or deletes a row —
-`ExportsTest::testNothingUpdatesOrDeletesTheExportLog` enforces this by
-scanning the module's own source for `UPDATE`/`DELETE` against that table
-name. The table name `chat_export_log` may only appear in `Exports.php`,
-its config.php entry and its install SQL — nowhere else names it, which is
-what keeps the scan meaningful. `submit_export` and `submit_records_export`
+`ExportsTest::testOnlyExportsInsertsOrSelectsTheLog` enforces this by
+scanning every non-test file in the module and asserting the table's name
+appears only in `Exports.php`, its config.php entry and its install SQL
+(nowhere else names it, which is what keeps the scan meaningful), and that
+every mention inside `Exports.php` itself is a whole `INSERT INTO` or
+`SELECT` — never an `UPDATE` or `DELETE`. `submit_export` and
+`submit_records_export`
 are plain POST **forms**, not AJAX: the answer is the file itself, and a
 GET would let a cross-site link forge an audit-log row.
 
