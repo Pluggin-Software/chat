@@ -1236,7 +1236,8 @@ class Chat extends Modules implements ModulesInterface
             $this->attachments(),
             $this->parts['gif_provider'] ?? null,
             (string) ($this->links['gif_preview'] ?? rtrim((string) ($this->links['index'] ?? '/chat'), '/') . '/m~/gif/preview'),
-            $this->parts['gif_clock'] ?? null
+            $this->parts['gif_clock'] ?? null,
+            $this->flood()
         ));
     }
 

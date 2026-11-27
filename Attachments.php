@@ -530,6 +530,16 @@ final class Attachments
         return count($ids);
     }
 
+    /**
+     * Whether I am under the chat_upload flood limit, for a caller that
+     * would otherwise do costly work before store_bytes() refuses (the GIF
+     * pick asks before it fetches). store_bytes() still checks for itself.
+     */
+    public function upload_allowed(): bool
+    {
+        return $this->flood_allows();
+    }
+
     private function flood_allows(): bool
     {
         return $this->flood()->is_allowed(self::FLOOD_EVENT, (string) $this->access->me(), self::FLOOD_LIMIT, self::FLOOD_WINDOW);

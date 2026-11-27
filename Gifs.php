@@ -5,6 +5,7 @@ namespace estuaries_modules\Chat;
 
 use Closure;
 use estuaries\Core;
+use estuaries\Flood;
 use estuaries\Integrations;
 use estuaries\Secrets;
 use estuaries\Settings;
@@ -49,6 +50,15 @@ final class Gifs
     public const SEARCH_FLOOD_LIMIT  = 120;
     public const SEARCH_FLOOD_WINDOW = 600;
 
+    /**
+     * Preview fetches per user per window. A preview token can be replayed
+     * for TOKEN_TTL, and each fetch holds a worker on GIPHY for up to 8 s;
+     * 600 is 25 full result grids every ten minutes.
+     */
+    public const PREVIEW_FLOOD_EVENT  = 'chat_gif_preview';
+    public const PREVIEW_FLOOD_LIMIT  = 600;
+    public const PREVIEW_FLOOD_WINDOW = 600;
+
     public const OFF         = 'GIFs are turned off.';
     public const TOO_FAST    = "You're searching too fast — wait a few minutes.";
     public const GONE        = "That GIF isn't available any more — search again.";
@@ -60,13 +70,15 @@ final class Gifs
     private ?GifProvider $provider;
     private string $preview_link;
     private Closure $clock;
+    private ?Flood $flood;
 
     /** Memoized: the saved key, false when none. */
     private string|false|null $api_key = null;
 
     public function __construct(Core $core, Access $access, Attachments $attachments, ?GifProvider $provider = null,
-                                string $preview_link = '/chat/m~/gif/preview', ?Closure $clock = null)
+                                string $preview_link = '/chat/m~/gif/preview', ?Closure $clock = null, ?Flood $flood = null)
     {
+        $this->flood        = $flood;
         $this->core         = $core;
         $this->access       = $access;
         $this->attachments  = $attachments;
@@ -149,6 +161,10 @@ final class Gifs
         if ($url === null) {
             return self::refuse(self::GONE);
         }
+        // the upload limit store_bytes() would refuse at, asked before the fetch it would waste
+        if (!$this->attachments->upload_allowed()) {
+            return self::refuse(Attachments::TOO_FAST);
+        }
 
         $bytes = $this->provider()->fetch($url);
         $mime  = $bytes === null ? '' : self::media_mime($bytes);
@@ -164,15 +180,22 @@ final class Gifs
     /**
      * What rout_gif_preview sends for a preview token: the image (a GIF or
      * WebP by its bytes) to a signed-in reader, or a plain 404 for anything
-     * else — switched off, signed out, a bad or expired token, an answer
-     * that is not a picture.
+     * else — switched off, signed out, a bad or expired token, over the
+     * preview flood limit (PREVIEW_FLOOD_*, checked before any fetch), an
+     * answer that is not a picture.
      *
      * @return array{status:int, headers:list<string>, body:string}
      */
     public function preview(string $token): array
     {
-        $url   = ($this->access->me() > 0 && $this->enabled()) ? $this->verify($token, self::PREVIEW) : null;
-        $bytes = $url !== null ? $this->provider()->fetch($url) : null;
+        $me    = $this->access->me();
+        $url   = ($me > 0 && $this->enabled()) ? $this->verify($token, self::PREVIEW) : null;
+        $bytes = null;
+        if ($url !== null && $this->flood()->is_allowed(self::PREVIEW_FLOOD_EVENT, (string) $me, self::PREVIEW_FLOOD_LIMIT, self::PREVIEW_FLOOD_WINDOW)) {
+            // counted per fetch attempted, whatever GIPHY answers
+            $this->flood()->register(self::PREVIEW_FLOOD_EVENT, (string) $me, self::PREVIEW_FLOOD_WINDOW);
+            $bytes = $this->provider()->fetch($url);
+        }
         $mime  = $bytes !== null ? self::media_mime($bytes) : '';
 
         if ($mime === '') {
@@ -253,6 +276,11 @@ final class Gifs
     private function provider(): GifProvider
     {
         return $this->provider ??= new GiphyProvider((string) $this->api_key());
+    }
+
+    private function flood(): Flood
+    {
+        return $this->flood ??= new Flood($this->core->db);
     }
 
     private function token_key(): ?string

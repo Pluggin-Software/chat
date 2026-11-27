@@ -329,6 +329,23 @@ final class GifsTest extends TestCase
         $this->assertSame(0, $this->attachmentCount());
     }
 
+    public function testAPickOverTheUploadLimitFetchesNothing(): void
+    {
+        $this->turnOn();
+        $this->saveKey();
+        $room  = $this->room();
+        $token = $this->resultToken();
+        for ($i = 0; $i < Attachments::FLOOD_LIMIT; $i++) {
+            $this->flood->register(Attachments::FLOOD_EVENT, '42', Attachments::FLOOD_WINDOW);
+        }
+
+        $out = json_decode($this->chat->ajax_gif_pick([], ['conversation_id' => $room, 'token' => $token, 'title' => 'x']), true);
+
+        $this->assertSame(['ok' => false, 'message' => Attachments::TOO_FAST], $out);
+        $this->assertSame([], $this->provider->fetched);
+        $this->assertSame(0, $this->attachmentCount());
+    }
+
     public function testReadabilityDecidesFirstThenPosting(): void
     {
         $this->turnOn();
@@ -387,7 +404,38 @@ final class GifsTest extends TestCase
         $this->assertContains('Content-Type: image/gif', $response['headers']);
         $this->assertContains('X-Content-Type-Options: nosniff', $response['headers']);
         $this->assertContains('Cache-Control: private, max-age=3600', $response['headers']);
+        $this->assertContains("Content-Security-Policy: default-src 'none'; sandbox", $response['headers']);
+        $this->assertContains('Content-Disposition: inline', $response['headers']);
         $this->assertSame([self::PREVIEW], $this->provider->fetched);
+    }
+
+    public function testPreviewsAreFloodLimitedPerFetchAttempted(): void
+    {
+        $this->turnOn();
+        $this->saveKey();
+        $gifs  = $this->gifs();
+        $token = (string) $gifs->sign(self::PREVIEW, Gifs::PREVIEW);
+
+        // a fetch that comes back with nothing still counts
+        $bytes = $this->provider->bytes[self::PREVIEW];
+        unset($this->provider->bytes[self::PREVIEW]);
+        $this->assertSame(404, $gifs->preview($token)['status']);
+        $this->provider->bytes[self::PREVIEW] = $bytes;
+
+        for ($i = 1; $i < Gifs::PREVIEW_FLOOD_LIMIT; $i++) {
+            $this->assertSame(200, $gifs->preview($token)['status'], (string) $i);
+        }
+        $this->assertCount(Gifs::PREVIEW_FLOOD_LIMIT, $this->provider->fetched);
+
+        $over = $gifs->preview($token);
+        $this->assertSame(404, $over['status']);
+        $this->assertSame(Attachments::NOT_FOUND, $over['body']);
+        $this->assertCount(Gifs::PREVIEW_FLOOD_LIMIT, $this->provider->fetched, 'over the limit, nothing is fetched');
+
+        // a bad token is refused before the counter: it never spends anyone's allowance
+        $this->flood = new \Tests\Support\MemoryFlood();
+        $this->gifs()->preview('junk');
+        $this->assertSame(200, $this->gifs()->preview($token)['status']);
     }
 
     public function testABadOrExpiredPreviewTokenIsAPlain404(): void
@@ -537,7 +585,7 @@ final class GifsTest extends TestCase
     private function gifs(): Gifs
     {
         return new Gifs($this->core, $this->access(), new Attachments($this->core, $this->access(), $this->sealer(), null, $this->flood, self::fixedIni()),
-            $this->provider, '/chat/m~/gif/preview', fn(): int => $this->now);
+            $this->provider, '/chat/m~/gif/preview', fn(): int => $this->now, $this->flood);
     }
 
     /** The pick token the search handler hands the browser for the one result. */

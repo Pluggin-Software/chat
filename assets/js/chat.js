@@ -2084,7 +2084,7 @@
         // with previews served through Chat (rout_gif_preview), and a pick
         // is fetched and stored by the server (ajax_gif_pick), then sent
         // like any message with one attachment.
-        var gif = {btn: null, pop: null, q: null, grid: null, note: null, seq: 0, timer: null, last: ''};
+        var gif = {btn: null, pop: null, q: null, grid: null, note: null, seq: 0, timer: null, last: '', picking: false};
 
         if (boot.gifs_on) {
             gif.btn = document.createElement('button');
@@ -2256,9 +2256,11 @@
         function pickGif(token, title) {
             var cid = state.open;
             var parentId = opts.parentId();
-            if (!cid || !opts.active() || gif.btn.disabled) {
+            // one pick at a time per composer: a second click while one is pending is ignored
+            if (!cid || !opts.active() || gif.btn.disabled || gif.picking) {
                 return;
             }
+            gif.picking = true;
             closeGif();
             note.textContent = '';
             var pending = pendingNode('');
@@ -2267,6 +2269,7 @@
             opts.scrollToEnd();
 
             function failed(xhr, fallback) {
+                gif.picking = false;
                 pending.remove();
                 if (xhr && xhr.status === 401) {
                     signedOut();
@@ -2280,6 +2283,7 @@
             call('ajax_gif_pick', {conversation_id: cid, token: token, title: title})
                 .done(function (r) {
                     if (!pending.isConnected) {
+                        gif.picking = false;
                         return;
                     }
                     if (!r || !r.attachment) {
@@ -2288,6 +2292,7 @@
                     }
                     call('ajax_send', {conversation_id: cid, body: '', parent_id: parentId, attachment_ids: [r.attachment.id]})
                         .done(function (s) {
+                            gif.picking = false;
                             if (!pending.isConnected) {
                                 return;
                             }
