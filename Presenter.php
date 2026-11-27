@@ -24,14 +24,17 @@ final class Presenter
 
     private Core $core;
     private Sealer $sealer;
+    private Access $access;
 
     /** @var array<int,string> names already looked up by this instance */
     private array $name_cache = [];
 
-    public function __construct(Core $core, Sealer $sealer)
+    /** $access only answers me() here; one is built (no Chat roles needed) when none is passed. */
+    public function __construct(Core $core, Sealer $sealer, ?Access $access = null)
     {
         $this->core   = $core;
         $this->sealer = $sealer;
+        $this->access = $access ?? new Access($core, []);
     }
 
     /** @return array<int,string> id => "First Last", one query */
@@ -95,10 +98,36 @@ final class Presenter
         return $names;
     }
 
-    /** "@[Ada Lovelace](user:42)" -> "@Ada Lovelace". */
-    public static function plain_mentions(string $body): string
+    /** @return list<int> the user ids a body's @[Name](user:42) tokens point at */
+    public static function mention_ids(string $body): array
     {
-        return (string) preg_replace(self::MENTION_PATTERN, '@$1', $body);
+        if (preg_match_all(self::MENTION_PATTERN, $body, $matches) === 0) {
+            return [];
+        }
+
+        return array_values(array_unique(array_map('intval', $matches[2])));
+    }
+
+    /**
+     * "@[Whatever was typed](user:42)" -> "@" + user 42's real name, from
+     * $names (id => name). The typed label is never shown: a sender could
+     * write anything there.
+     */
+    public static function render_mentions(string $body, array $names): string
+    {
+        return (string) preg_replace_callback(
+            self::MENTION_PATTERN,
+            static fn(array $m): string => '@' . ($names[(int) $m[2]] ?? self::NOBODY),
+            $body
+        );
+    }
+
+    /** render_mentions() with the names looked up (cached by this instance). */
+    public function mention_text(string $body): string
+    {
+        $ids = self::mention_ids($body);
+
+        return $ids === [] ? $body : self::render_mentions($body, $this->names($ids));
     }
 
     /** Several rows, their authors' names looked up in one query. */
@@ -118,7 +147,7 @@ final class Presenter
             $body = '';
         } else {
             $opened = $this->sealer->open((string) ($row['body'] ?? ''));
-            $body   = $opened === null ? self::UNREADABLE : self::plain_mentions($opened);
+            $body   = $opened === null ? self::UNREADABLE : $this->mention_text($opened);
         }
 
         $reactions = json_decode((string) ($row['reaction_counts'] ?? ''), true);
@@ -151,7 +180,7 @@ final class Presenter
         $name = (string) ($row['name'] ?? '');
 
         if ($kind !== 'room' && $name === '') {
-            $others = $this->other_member_ids($id);
+            $others = $this->other_member_ids($id, $kind === 'dm');
             $names  = $this->names($others);
             $list   = [];
             foreach ($others as $other) {
@@ -172,16 +201,21 @@ final class Presenter
         ];
     }
 
-    /** @return list<int> live members other than me, oldest first */
-    private function other_member_ids(int $conversation_id): array
+    /**
+     * Members other than me, oldest first: live ones only for a group, and
+     * for a DM the other person even after they left, so it keeps their name.
+     *
+     * @return list<int>
+     */
+    private function other_member_ids(int $conversation_id, bool $include_removed): array
     {
-        $me = (int) ($this->core->session['user']['user_id'] ?? 0);
+        $live = $include_removed ? '' : ' AND removed_at IS NULL';
 
         $rows = $this->core->db->select(
             'SELECT user_id FROM chat_members
-             WHERE conversation_id = :c AND user_id != :me AND removed_at IS NULL
+             WHERE conversation_id = :c AND user_id != :me' . $live . '
              ORDER BY chat_members_id',
-            ['c' => $conversation_id, 'me' => $me]
+            ['c' => $conversation_id, 'me' => $this->access->me()]
         ) ?: [];
 
         return array_map(static fn(array $r): int => (int) $r['user_id'], $rows);

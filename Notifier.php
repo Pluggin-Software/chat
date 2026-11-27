@@ -19,11 +19,9 @@ use estuaries\CoreNotifications;
  * no mention and no thread rings nobody.
  *
  * One bell per recipient, tokened chat_c{conversation}_u{recipient}, so
- * opening the conversation clears that person's bells. A new bell retires
- * the one before it under the same token: core's
- * mark_notifications_read(null, $token) reads the token's row as a single
- * row, and two rows under one token would leave both unread (and print a
- * warning into an AJAX body on a dev host).
+ * opening the conversation clears that person's bells. A new bell replaces
+ * the one before it under the same token (core's delete_notification()), so
+ * each person keeps one live bell per conversation, the newest.
  */
 final class Notifier
 {
@@ -111,17 +109,19 @@ final class Notifier
         }
 
         $sender_name = Presenter::lookup_names($this->core, [$sender])[$sender] ?? Presenter::NOBODY;
-        $content     = htmlspecialchars(
-            mb_substr(Presenter::plain_mentions($plain_body), 0, self::CONTENT_LENGTH),
-            ENT_QUOTES | ENT_SUBSTITUTE,
-            'UTF-8'
-        );
+        $mentioned   = Presenter::mention_ids($plain_body);
+        $text        = $mentioned === []
+            ? $plain_body
+            : Presenter::render_mentions($plain_body, Presenter::lookup_names($this->core, $mentioned));
+        // markup-safe text; quotes left alone, since core's badge escapes
+        // them again and an "&#039;" would show through literally
+        $content     = htmlspecialchars(mb_substr($text, 0, self::CONTENT_LENGTH), ENT_NOQUOTES | ENT_SUBSTITUTE, 'UTF-8');
         $link        = rtrim($this->chat_url, '/') . '/m~/c/' . $conversation_id;
         $place       = $this->place_name($conv, $sender);
 
         foreach ($recipients as $id => $reason) {
             $token = self::token($conversation_id, $id);
-            $this->retire($token);
+            $this->bells()->delete_notification(null, $token);
             $this->bells()->add_notification(
                 $sender,
                 $this->title($kind, $reason, $sender_name, $place),
@@ -161,20 +161,6 @@ final class Notifier
         $names  = Presenter::lookup_names($this->core, $others);
 
         return implode(', ', array_map(static fn(int $id): string => $names[$id] ?? Presenter::NOBODY, $others));
-    }
-
-    /** Old bells under this token: deleted, and the token taken off them. */
-    private function retire(string $token): void
-    {
-        $this->core->db->update(
-            'UPDATE CoreNotifications_lu SET deleted = 1
-             WHERE CoreNotifications_id IN (SELECT CoreNotifications_id FROM CoreNotifications WHERE token = :t)',
-            ['t' => $token]
-        );
-        $this->core->db->update(
-            'UPDATE CoreNotifications SET deleted = 1, token = NULL WHERE token = :t',
-            ['t' => $token]
-        );
     }
 
     /** @return list<int> */

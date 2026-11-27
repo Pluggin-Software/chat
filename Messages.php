@@ -38,7 +38,7 @@ final class Messages
         $this->sealer    = $sealer;
         $this->flood     = $flood ?? new Flood($core->db);
         $this->notifier  = $notifier;
-        $this->presenter = new Presenter($core, $sealer);
+        $this->presenter = new Presenter($core, $sealer, $access);
     }
 
     /** @return array{ok:bool, message?:string, id?:int} */
@@ -50,8 +50,8 @@ final class Messages
         }
 
         $conv = $this->access->conversation($conversation_id);
-        if ($conv === null) {
-            return self::refuse("That conversation isn't there any more");
+        if ($conv === null || !$this->access->can_read($conv)) {
+            return self::refuse(Access::NOT_THERE);
         }
 
         if (!$this->access->can_post($conv)) {
@@ -91,7 +91,7 @@ final class Messages
 
         try {
             $sealed = $this->sealer->seal($body);
-            $tokens = $this->sealer->tokens(Presenter::plain_mentions($body));
+            $tokens = $this->sealer->tokens($this->presenter->mention_text($body));
         } catch (\RuntimeException $e) {
             return self::refuse($e->getMessage());
         }
@@ -197,11 +197,17 @@ final class Messages
 
     /**
      * What the open page has not seen: messages newer than $after_id, and
-     * any changed (edited, deleted, reacted to, replied to) at or after
-     * $since — the server_time the previous poll returned. Top-level and
-     * thread replies both; the client sorts them.
+     * ones it has that changed (edited, deleted, reacted to, replied to) at
+     * or after $since, the server_time the previous poll returned. Top-level
+     * and thread replies both; the client sorts them.
      *
-     * @return array{messages: list<array>, server_time: string}
+     * Each part answers at most MAX_CHANGES rows. When the new messages
+     * overflow, server_time is the incoming $since, so the next poll (from
+     * the newest id now held) asks again from there and skips nothing. When
+     * the changed ones overflow, `more` is true and the page should reload
+     * the conversation: re-asking would return the same page.
+     *
+     * @return array{messages: list<array>, server_time: string, more: bool}
      */
     public function changes(int $conversation_id, int $after_id, string $since): array
     {
@@ -209,25 +215,45 @@ final class Messages
         $server_time = date('Y-m-d H:i:s');
 
         if (!$this->readable($conversation_id)) {
-            return ['messages' => [], 'server_time' => $server_time];
+            return ['messages' => [], 'server_time' => $server_time, 'more' => false];
         }
 
-        $params = ['c' => $conversation_id, 'a' => max(0, $after_id)];
-        $where  = 'chat_messages_id > :a';
-        if (preg_match('/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/', $since) === 1) {
-            $where .= ' OR changed_at >= :s';
-            $params['s'] = $since;
-        }
+        $after = max(0, $after_id);
 
-        $rows = $this->core->db->select(
+        $new = $this->core->db->select(
             'SELECT * FROM chat_messages
-             WHERE conversation_id = :c AND (' . $where . ')
+             WHERE conversation_id = :c AND chat_messages_id > :a
              ORDER BY chat_messages_id
-             LIMIT ' . self::MAX_CHANGES,
-            $params
+             LIMIT ' . (self::MAX_CHANGES + 1),
+            ['c' => $conversation_id, 'a' => $after]
         ) ?: [];
 
-        return ['messages' => $this->presenter->messages($rows), 'server_time' => $server_time];
+        $changed = [];
+        if (preg_match('/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/', $since) === 1) {
+            $changed = $this->core->db->select(
+                'SELECT * FROM chat_messages
+                 WHERE conversation_id = :c AND chat_messages_id <= :a AND changed_at >= :s
+                 ORDER BY chat_messages_id
+                 LIMIT ' . (self::MAX_CHANGES + 1),
+                ['c' => $conversation_id, 'a' => $after, 's' => $since]
+            ) ?: [];
+        }
+
+        if (count($new) > self::MAX_CHANGES) {
+            $new         = array_slice($new, 0, self::MAX_CHANGES);
+            $server_time = $since;
+        }
+
+        $more = count($changed) > self::MAX_CHANGES;
+        if ($more) {
+            $changed = array_slice($changed, 0, self::MAX_CHANGES);
+        }
+
+        return [
+            'messages'    => $this->presenter->messages(array_merge($changed, $new)),
+            'server_time' => $server_time,
+            'more'        => $more,
+        ];
     }
 
     /** One presented message, or null if it is not there or I cannot read its conversation. */
@@ -246,16 +272,16 @@ final class Messages
         return $this->presenter->message($row);
     }
 
-    /** Why can_post() said no, in the words the composer shows. */
+    /** Why can_post() said no to someone who can read $conv, in the words the composer shows. */
     private function why_not(array $conv): string
     {
-        if ($this->access->can_read($conv)) {
-            if ($this->access->is_muted($this->access->me())) {
-                return "You've been muted";
-            }
-            if (($conv['kind'] ?? '') === 'dm' && ($conv['archived_at'] ?? null) === null) {
-                return "You can't message this person";
-            }
+        if ($this->access->is_muted($this->access->me())) {
+            return "You've been muted";
+        }
+        if (($conv['kind'] ?? '') === 'dm' && ($conv['archived_at'] ?? null) === null) {
+            return $this->access->dm_partner_left($conv)
+                ? 'This person left the conversation.'
+                : "You can't message this person";
         }
 
         return "You can't post in this room";
@@ -269,12 +295,8 @@ final class Messages
      */
     private function mentions(array $conv, string $body, int $me): array
     {
-        if (preg_match_all(Presenter::MENTION_PATTERN, $body, $matches) === 0) {
-            return [];
-        }
-
         $ids = [];
-        foreach (array_unique(array_map('intval', $matches[2])) as $id) {
+        foreach (Presenter::mention_ids($body) as $id) {
             if ($id > 0 && $id !== $me && $this->access->user_can_read($conv, $id)) {
                 $ids[] = $id;
             }

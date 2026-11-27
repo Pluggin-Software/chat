@@ -29,6 +29,13 @@ use estuaries\Settings;
  */
 final class Access
 {
+    /**
+     * What every refusal says about a conversation the asker cannot read,
+     * the same as for one that does not exist, so a refusal never confirms
+     * that a private conversation is there.
+     */
+    public const NOT_THERE = "That conversation isn't there any more";
+
     private Core $core;
 
     /** '[Chat] Admin' => id, '[Chat] Room Creator' => id. */
@@ -189,13 +196,25 @@ final class Access
         }
 
         if ($kind === 'dm') {
+            // a DM whose other person left (or was removed) takes no more
+            // messages until one of them starts it again
             $other = $this->other_member_id($id, $this->me());
 
-            return $other === null || !$this->is_blocked_between($this->me(), $other);
+            return $other !== null && !$this->is_blocked_between($this->me(), $other);
         }
 
         // group: membership already proved by can_read(); no per-pair block check.
         return true;
+    }
+
+    /** A DM whose other person is no longer in it (they left, or were removed). */
+    public function dm_partner_left(array $conv): bool
+    {
+        if ((string) ($conv['kind'] ?? '') !== 'dm') {
+            return false;
+        }
+
+        return $this->other_member_id((int) ($conv['chat_conversations_id'] ?? 0), $this->me()) === null;
     }
 
     /** Chat admin, or (rooms only) a member whose own role is 'admin'. */

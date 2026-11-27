@@ -35,6 +35,7 @@ final class RecordingBells extends CoreNotifications
             'link_text' => $link_text,
             'token'     => $token,
         ];
+        $this->calls[] = 'add:' . $token;
 
         return count($this->added);
     }
@@ -42,6 +43,20 @@ final class RecordingBells extends CoreNotifications
     public function mark_notifications_read($CoreNotifications_lu_id = null, $token = null): bool
     {
         $this->read_tokens[] = $token;
+
+        return true;
+    }
+
+    /** @var list<?string> tokens passed to delete_notification(), in call order with adds */
+    public array $deleted_tokens = [];
+
+    /** @var list<string> 'delete:{token}' / 'add:{token}', to check a replace happens before its add */
+    public array $calls = [];
+
+    public function delete_notification($CoreNotifications_lu_id = null, $token = null)
+    {
+        $this->deleted_tokens[] = $token;
+        $this->calls[] = 'delete:' . $token;
 
         return true;
     }

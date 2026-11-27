@@ -171,6 +171,8 @@ final class ConversationsTest extends TestCase
     public function testMarkReadClearsUnreadAndMyBells(): void
     {
         $room = $this->room();
+        $this->conversations()->mark_read($room, 0);
+        $this->bells->read_tokens = [];
         $this->actAs(43, [3]);
         $last = $this->messages()->send($room, 'hello room')['id'];
 
@@ -206,7 +208,9 @@ final class ConversationsTest extends TestCase
         $this->assertTrue($left['ok']);
 
         $this->actAs(43, [3]);
-        $this->messages()->send($dm, 'are you there?');
+        $result = $this->messages()->send($dm, 'are you there?');
+        $this->assertFalse($result['ok'], 'refused, never silently swallowed');
+        $this->assertSame('This person left the conversation.', $result['message']);
         $this->assertNotContains(42, $this->bells->recipients());
 
         $this->actAs(42, [3]);
@@ -214,15 +218,122 @@ final class ConversationsTest extends TestCase
         $this->assertSame([], $this->conversations()->list_for_me());
     }
 
-    public function testLeavingARoomLetsMeComeBack(): void
+    public function testStartingALeftDmAgainBringsBothBack(): void
+    {
+        $dm = $this->conversations()->start_direct([43])['id'];
+        $this->conversations()->leave($dm);
+
+        $this->actAs(43, [3]);
+        $again = $this->conversations()->start_direct([42]);
+        $this->assertSame($dm, $again['id']);
+
+        $this->assertTrue($this->messages()->send($dm, 'welcome back')['ok']);
+        $this->assertSame([42], $this->bells->recipients());
+    }
+
+    public function testALeftDmIsStillNamedForTheOtherPerson(): void
+    {
+        $dm = $this->conversations()->start_direct([43])['id'];
+        $this->actAs(43, [3]);
+        $this->conversations()->leave($dm);
+        $this->actAs(42, [3]);
+
+        $row = $this->conversations()->list_for_me()[0];
+
+        $this->assertSame('Ben Franklin', (new \estuaries_modules\Chat\Presenter($this->core, $this->sealer(), $this->access()))->conversation($row)['name']);
+    }
+
+    public function testARoomINeverOpenedHasNothingUnreadUntilSomethingNewArrives(): void
     {
         $room = $this->room();
+        $this->actAs(43, [3]);
+        $this->messages()->send($room, 'old news');
+        $this->actAs(42, [3]);
+        $this->assertSame(0, $this->conversations()->list_for_me()[0]['unread']);
+
+        $this->actAs(43, [3]);
+        $this->messages()->send($room, 'old news');
+        $this->actAs(42, [3]);
+        // still no row of mine: read up to the room's newest, which is this one
+        $this->assertSame(0, $this->conversations()->list_for_me()[0]['unread']);
+
         $this->conversations()->mark_read($room, 0);
+        $this->actAs(43, [3]);
+        $this->messages()->send($room, 'fresh');
+        $this->actAs(42, [3]);
+        $this->assertSame(1, $this->conversations()->list_for_me()[0]['unread']);
+    }
+
+    public function testLeavingARoomHidesItKeepingMyRoleAndMute(): void
+    {
+        $this->actAs(42, [3, self::ROOM_CREATOR]);
+        $room = $this->conversations()->create_room('Lab', '', [], [])['id'];
+        $this->conversations()->set_muted($room, true);
 
         $this->assertTrue($this->conversations()->leave($room)['ok']);
 
-        $this->assertNull($this->access()->member($room, 42));
-        $this->assertTrue($this->access()->can_read($this->access()->conversation($room)));
+        $row = $this->db->select('SELECT role, muted, hidden FROM chat_members WHERE conversation_id = :c AND user_id = 42', ['c' => $room], true);
+        $this->assertSame(['admin', 1, 1], [$row['role'], (int) $row['muted'], (int) $row['hidden']]);
+        $this->assertSame([], $this->conversations()->list_for_me());
+        $this->assertSame([$room], array_map('intval', array_column($this->conversations()->browse_rooms(), 'chat_conversations_id')));
+        $this->assertTrue($this->access()->can_read($this->access()->conversation($room)), 'I can come back');
+    }
+
+    public function testLeavingARoomINeverOpenedHidesItToo(): void
+    {
+        $room = $this->room();
+
+        $this->assertTrue($this->conversations()->leave($room)['ok']);
+
+        $this->assertSame([], $this->conversations()->list_for_me());
+        $this->assertCount(1, $this->conversations()->browse_rooms());
+    }
+
+    public function testRejoinShowsTheRoomAgainReadUpToNow(): void
+    {
+        $room = $this->room();
+        $this->conversations()->mark_read($room, 0);
+        $this->conversations()->leave($room);
+        $this->actAs(43, [3]);
+        $last = $this->messages()->send($room, 'while you were away')['id'];
+        $this->actAs(42, [3]);
+
+        $this->assertTrue($this->conversations()->rejoin($room)['ok']);
+
+        $list = $this->conversations()->list_for_me();
+        $this->assertSame($room, (int) $list[0]['chat_conversations_id']);
+        $this->assertSame(0, $list[0]['unread']);
+        $this->assertSame($last, (int) $list[0]['last_read_id']);
+        $this->assertSame([], $this->conversations()->browse_rooms());
+    }
+
+    public function testBrowseRoomsLeavesOutRoomsICanNoLongerRead(): void
+    {
+        $this->actAs(42, [3, 7]);
+        $room = $this->room('Staff', '7', '7');
+        $this->conversations()->leave($room);
+
+        $this->actAs(42, [3]);
+
+        $this->assertSame([], $this->conversations()->browse_rooms());
+        $this->assertSame(\estuaries_modules\Chat\Access::NOT_THERE, $this->conversations()->rejoin($room)['message']);
+    }
+
+    public function testAConversationICannotReadIsRefusedAsIfMissing(): void
+    {
+        $this->actAs(43, [3]);
+        $dm = $this->conversations()->start_direct([44])['id'];
+        $this->actAs(42, [3]);
+        $missing = 999;
+        $c = $this->conversations();
+
+        foreach ([$dm, $missing] as $id) {
+            $this->assertSame(\estuaries_modules\Chat\Access::NOT_THERE, $c->leave($id)['message']);
+            $this->assertSame(\estuaries_modules\Chat\Access::NOT_THERE, $c->rejoin($id)['message']);
+            $this->assertSame(\estuaries_modules\Chat\Access::NOT_THERE, $c->update_room($id, 'x', '', [], [], false)['message']);
+            $this->assertSame(\estuaries_modules\Chat\Access::NOT_THERE, $this->messages()->send($id, 'hi')['message']);
+            $this->assertSame([], $c->members($id));
+        }
     }
 
     public function testSetMutedWritesMyRow(): void

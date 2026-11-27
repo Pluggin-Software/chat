@@ -59,6 +59,7 @@ final class ChatSchema
                 role TEXT NOT NULL DEFAULT \'member\',
                 last_read_id INTEGER NOT NULL DEFAULT 0,
                 muted INTEGER NOT NULL DEFAULT 0,
+                hidden INTEGER NOT NULL DEFAULT 0,
                 removed_at TEXT NULL,
                 joined_at TEXT NOT NULL
             )',

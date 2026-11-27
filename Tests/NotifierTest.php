@@ -150,20 +150,30 @@ final class NotifierTest extends TestCase
 
     public function testANewBellReplacesTheOldOneForTheSameConversation(): void
     {
-        // Two live rows under one token would break mark_notifications_read()
-        // (it binds a list of rows as one id), so a new bell retires the last.
         $dm = $this->conversations()->start_direct([43])['id'];
         $token = Notifier::token($dm, 43);
-        $this->db->insert("INSERT INTO CoreNotifications (token, user_id, title) VALUES (:t, 42, 'old')", ['t' => $token]);
-        $old = (int) $this->db->pdo->lastInsertId();
-        $this->db->insert('INSERT INTO CoreNotifications_lu (CoreNotifications_id, user_id) VALUES (:n, 43)', ['n' => $old]);
 
-        $this->messages()->send($dm, 'newer');
+        $this->messages()->send($dm, 'first');
+        $this->messages()->send($dm, 'second');
 
-        $row = $this->db->select('SELECT token, deleted FROM CoreNotifications WHERE CoreNotifications_id = :n', ['n' => $old], true);
-        $this->assertNull($row['token']);
-        $this->assertSame(1, (int) $row['deleted']);
-        $lu = $this->db->select('SELECT deleted FROM CoreNotifications_lu WHERE CoreNotifications_id = :n', ['n' => $old], true);
-        $this->assertSame(1, (int) $lu['deleted']);
+        $this->assertSame(['delete:' . $token, 'add:' . $token, 'delete:' . $token, 'add:' . $token], $this->bells->calls);
+    }
+
+    public function testQuotesInContentAreLeftAlone(): void
+    {
+        $dm = $this->conversations()->start_direct([43])['id'];
+
+        $this->messages()->send($dm, 'It\'s "fine" & <ok>');
+
+        $this->assertSame('It\'s "fine" &amp; &lt;ok&gt;', $this->bells->added[0]['content']);
+    }
+
+    public function testAMentionInTheBellShowsTheRealName(): void
+    {
+        $room = $this->room('Lab');
+
+        $this->messages()->send($room, 'hi @[Someone Else](user:43)');
+
+        $this->assertSame('hi @Ben Franklin', $this->bells->added[0]['content']);
     }
 }

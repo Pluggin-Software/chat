@@ -11,10 +11,14 @@ use estuaries\CoreNotifications;
  * read position.
  *
  * A room needs no join step: its chat_members row (read position, mute,
- * who administers it) is made the first time the person reads or mutes it.
- * A DM or group has a row for each member from the start; leaving one sets
- * removed_at, and leaving a room deletes the row so the person can come
- * back.
+ * who administers it) is made the first time the person reads, mutes or
+ * leaves it, and until then everything already in it counts as read.
+ * Leaving a room hides it (hidden = 1, the row and its role and mute kept);
+ * rejoin() brings it back. A DM or group has a row for each member from the
+ * start; leaving one sets removed_at.
+ *
+ * Every refusal about a conversation the caller cannot read says
+ * Access::NOT_THERE, the same as for one that does not exist.
  */
 final class Conversations
 {
@@ -50,6 +54,7 @@ final class Conversations
         }
 
         $now = self::now();
+        $this->core->db->begin_transaction();
         $id  = (int) $this->core->db->insert(
             "INSERT INTO chat_conversations (kind, name, slug, topic, read_roles, post_roles, created_by, created_at)
              VALUES ('room', :name, :slug, :topic, :read_roles, :post_roles, :me, :now)",
@@ -65,11 +70,12 @@ final class Conversations
             true
         );
 
-        if ($id === 0) {
+        if ($id === 0 || !$this->add_member($id, $me, 'admin')) {
+            $this->core->db->roll_back();
+
             return ['ok' => false, 'message' => "The room couldn't be created"];
         }
-
-        $this->add_member($id, $me, 'admin');
+        $this->core->db->commit();
 
         return ['ok' => true, 'id' => $id];
     }
@@ -77,8 +83,11 @@ final class Conversations
     /** @return array{ok:bool, id?:int, message?:string} */
     public function update_room(int $id, string $name, string $topic, array $read_roles, array $post_roles, bool $archived): array
     {
-        $conv = $this->access->conversation($id);
-        if ($conv === null || $conv['kind'] !== 'room' || $this->access->me() === 0 || !$this->access->can_moderate($conv)) {
+        $conv = $this->readable($id);
+        if ($conv === null) {
+            return ['ok' => false, 'message' => Access::NOT_THERE];
+        }
+        if ($conv['kind'] !== 'room' || !$this->access->can_moderate($conv)) {
             return ['ok' => false, 'message' => "You can't change this room"];
         }
 
@@ -145,10 +154,10 @@ final class Conversations
         if (count($others) === 1) {
             $existing = $this->existing_dm($me, $others[0]);
             if ($existing !== null) {
-                // coming back to a DM I left
+                // starting it again brings back whichever of us had left
                 $this->core->db->update(
-                    'UPDATE chat_members SET removed_at = NULL WHERE conversation_id = :c AND user_id = :me',
-                    ['c' => $existing, 'me' => $me]
+                    'UPDATE chat_members SET removed_at = NULL WHERE conversation_id = :c AND user_id IN (:me, :other)',
+                    ['c' => $existing, 'me' => $me, 'other' => $others[0]]
                 );
 
                 return ['ok' => true, 'id' => $existing];
@@ -211,7 +220,7 @@ final class Conversations
 
         $mine = [];
         foreach ($this->core->db->select(
-            "SELECT conversation_id, last_read_id, muted FROM chat_members
+            "SELECT conversation_id, last_read_id, muted, hidden FROM chat_members
              WHERE user_id = :me AND removed_at IS NULL AND conversation_id IN ($in)",
             $params + ['me' => $me]
         ) ?: [] as $member) {
@@ -221,8 +230,14 @@ final class Conversations
         $rooms   = [];
         $directs = [];
         foreach ($rows as $row) {
-            $id        = (int) $row['chat_conversations_id'];
-            $last_read = (int) ($mine[$id]['last_read_id'] ?? 0);
+            $id = (int) $row['chat_conversations_id'];
+            if ((int) ($mine[$id]['hidden'] ?? 0) === 1) {
+                continue;
+            }
+            // a room I have never opened counts as read up to now
+            $last_read = isset($mine[$id])
+                ? (int) $mine[$id]['last_read_id']
+                : (int) $row['last_message_id'];
 
             $row['last_read_id'] = $last_read;
             $row['muted']        = (int) ($mine[$id]['muted'] ?? 0);
@@ -248,8 +263,8 @@ final class Conversations
     public function mark_read(int $conversation_id, int $up_to_id): void
     {
         $me   = $this->access->me();
-        $conv = $this->access->conversation($conversation_id);
-        if ($me === 0 || $conv === null || !$this->access->can_read($conv)) {
+        $conv = $this->readable($conversation_id);
+        if ($conv === null) {
             return;
         }
 
@@ -262,7 +277,8 @@ final class Conversations
 
         $row = $this->my_row($conversation_id, $me);
         if ($row === null) {
-            $this->add_member($conversation_id, $me, 'member', $up_to);
+            // no row yet: a room counted as read up to its newest top-level message
+            $this->add_member($conversation_id, $me, 'member', max($up_to, (int) $conv['last_message_id']));
         } elseif ($up_to > (int) $row['last_read_id']) {
             $this->core->db->update(
                 'UPDATE chat_members SET last_read_id = :r WHERE chat_members_id = :id',
@@ -277,16 +293,22 @@ final class Conversations
     public function leave(int $conversation_id): array
     {
         $me   = $this->access->me();
-        $conv = $this->access->conversation($conversation_id);
-        if ($me === 0 || $conv === null) {
-            return ['ok' => false, 'message' => "That conversation isn't there any more"];
+        $conv = $this->readable($conversation_id);
+        if ($conv === null) {
+            return ['ok' => false, 'message' => Access::NOT_THERE];
         }
 
         if ($conv['kind'] === 'room') {
-            $this->core->db->delete(
-                'DELETE FROM chat_members WHERE conversation_id = :c AND user_id = :me AND removed_at IS NULL',
-                ['c' => $conversation_id, 'me' => $me]
-            );
+            // hide it, keeping my read position, mute and role
+            $row = $this->my_row($conversation_id, $me);
+            if ($row === null) {
+                $this->add_member($conversation_id, $me, 'member', (int) $conv['last_message_id'], false, true);
+            } else {
+                $this->core->db->update(
+                    'UPDATE chat_members SET hidden = 1 WHERE chat_members_id = :id',
+                    ['id' => (int) $row['chat_members_id']]
+                );
+            }
 
             return ['ok' => true];
         }
@@ -303,11 +325,62 @@ final class Conversations
         return ['ok' => true];
     }
 
-    public function set_muted(int $conversation_id, bool $muted): void
+    /**
+     * Back into a room I left: on my list again, read up to its newest
+     * message.
+     *
+     * @return array{ok:bool, message?:string}
+     */
+    public function rejoin(int $conversation_id): array
     {
         $me   = $this->access->me();
-        $conv = $this->access->conversation($conversation_id);
-        if ($me === 0 || $conv === null || !$this->access->can_read($conv)) {
+        $conv = $this->readable($conversation_id);
+        if ($conv === null || $conv['kind'] !== 'room') {
+            return ['ok' => false, 'message' => Access::NOT_THERE];
+        }
+
+        $last = (int) $conv['last_message_id'];
+        $row  = $this->my_row($conversation_id, $me);
+        if ($row === null) {
+            $this->add_member($conversation_id, $me, 'member', $last);
+        } else {
+            $this->core->db->update(
+                'UPDATE chat_members SET hidden = 0, last_read_id = :r WHERE chat_members_id = :id',
+                ['r' => max($last, (int) $row['last_read_id']), 'id' => (int) $row['chat_members_id']]
+            );
+        }
+
+        return ['ok' => true];
+    }
+
+    /**
+     * Rooms I can read but have left ("More rooms"), by name.
+     *
+     * @return list<array> conversation rows
+     */
+    public function browse_rooms(): array
+    {
+        $me = $this->access->me();
+        if ($me === 0) {
+            return [];
+        }
+
+        $rows = $this->core->db->select(
+            "SELECT c.* FROM chat_conversations c
+             JOIN chat_members m ON m.conversation_id = c.chat_conversations_id
+             WHERE m.user_id = :me AND m.hidden = 1 AND m.removed_at IS NULL
+               AND c.kind = 'room' AND c.deleted = 0
+             ORDER BY c.name",
+            ['me' => $me]
+        ) ?: [];
+
+        return array_values(array_filter($rows, fn(array $row): bool => $this->access->can_read($row)));
+    }
+
+    public function set_muted(int $conversation_id, bool $muted): void
+    {
+        $me = $this->access->me();
+        if ($this->readable($conversation_id) === null) {
             return;
         }
 
@@ -327,8 +400,7 @@ final class Conversations
     /** @return list<int> live members' user ids, for someone who can read the conversation */
     public function members(int $conversation_id): array
     {
-        $conv = $this->access->conversation($conversation_id);
-        if ($conv === null || !$this->access->can_read($conv)) {
+        if ($this->readable($conversation_id) === null) {
             return [];
         }
 
@@ -382,13 +454,26 @@ final class Conversations
         return (is_array($row) && $row !== []) ? $row : null;
     }
 
-    private function add_member(int $conversation_id, int $user_id, string $role, int $last_read_id = 0, bool $muted = false): bool
+    private function add_member(int $conversation_id, int $user_id, string $role, int $last_read_id = 0, bool $muted = false, bool $hidden = false): bool
     {
         return (bool) $this->core->db->insert(
-            'INSERT INTO chat_members (conversation_id, user_id, role, last_read_id, muted, joined_at)
-             VALUES (:c, :u, :role, :r, :m, :now)',
-            ['c' => $conversation_id, 'u' => $user_id, 'role' => $role, 'r' => $last_read_id, 'm' => $muted ? 1 : 0, 'now' => self::now()]
+            'INSERT INTO chat_members (conversation_id, user_id, role, last_read_id, muted, hidden, joined_at)
+             VALUES (:c, :u, :role, :r, :m, :h, :now)',
+            ['c' => $conversation_id, 'u' => $user_id, 'role' => $role, 'r' => $last_read_id,
+             'm' => $muted ? 1 : 0, 'h' => $hidden ? 1 : 0, 'now' => self::now()]
         );
+    }
+
+    /** The conversation, when I am signed in and can read it; otherwise null (missing or not mine alike). */
+    private function readable(int $conversation_id): ?array
+    {
+        if ($this->access->me() === 0) {
+            return null;
+        }
+
+        $conv = $this->access->conversation($conversation_id);
+
+        return ($conv !== null && $this->access->can_read($conv)) ? $conv : null;
     }
 
     /** "Water Quality!" -> "water-quality", then -2, -3 ... until no row holds it. */

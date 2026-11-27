@@ -304,7 +304,50 @@ final class MessagesTest extends TestCase
         $this->assertSame([], $messages->history($room));
         $this->assertSame([], $messages->changes($room, 0, '')['messages']);
         $this->assertNull($messages->message($id));
-        $this->assertFalse($messages->send($room, 'let me in')['ok']);
+        $this->assertSame(\estuaries_modules\Chat\Access::NOT_THERE, $messages->send($room, 'let me in')['message']);
+    }
+
+    public function testAMentionShowsTheRealNameNotWhatWasTyped(): void
+    {
+        $room = $this->room();
+
+        $id = $this->messages()->send($room, 'ask @[Fake Name](user:44)')['id'];
+
+        $this->assertSame('ask @Cleo Patra', $this->messages()->message($id)['body']);
+        // indexed as shown, so a search for the typed label finds nothing
+        $tokens = array_column($this->db->select('SELECT token FROM chat_tokens WHERE message_id = :m', ['m' => $id]) ?: [], 'token');
+        $this->assertContains($this->sealer()->tokens('cleo')[0], $tokens);
+        $this->assertNotContains($this->sealer()->tokens('fake')[0], $tokens);
+    }
+
+    public function testAFullPollAnswersTheSameSinceSoNothingIsSkipped(): void
+    {
+        $room = $this->room();
+        $now = date('Y-m-d H:i:s');
+        for ($i = 0; $i < Messages::MAX_CHANGES + 1; $i++) {
+            $this->db->insert(
+                "INSERT INTO chat_messages (conversation_id, user_id, body, created_at, changed_at) VALUES (:c, 42, 'x', :t, :t2)",
+                ['c' => $room, 't' => $now, 't2' => $now]
+            );
+        }
+        $since = date('Y-m-d H:i:s', time() - 60);
+
+        $full = $this->messages()->changes($room, 0, $since);
+        $this->assertCount(Messages::MAX_CHANGES, $full['messages']);
+        $this->assertSame($since, $full['server_time']);
+
+        $last = end($full['messages'])['id'];
+        $rest = $this->messages()->changes($room, $last, $since);
+        $this->assertNotSame($since, $rest['server_time'], 'a short page moves the clock on');
+        $this->assertCount(1 + Messages::MAX_CHANGES, $rest['messages'], 'the last new one plus the 200 changed since');
+        $this->assertFalse($rest['more']);
+
+        // past the cap, the rows it already holds changed: reload, not re-ask
+        $this->db->insert(
+            "INSERT INTO chat_messages (conversation_id, user_id, body, created_at, changed_at) VALUES (:c, 42, 'x', :t, :t2)",
+            ['c' => $room, 't' => $now, 't2' => $now]
+        );
+        $this->assertTrue($this->messages()->changes($room, $last + 2, $since)['more']);
     }
 
     public function testNoKeyIsASendErrorNotACrash(): void

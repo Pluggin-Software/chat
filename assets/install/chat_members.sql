@@ -5,6 +5,7 @@ CREATE TABLE `chat_members` (
   `role` ENUM('member','admin') NOT NULL DEFAULT 'member',
   `last_read_id` BIGINT UNSIGNED NOT NULL DEFAULT 0,
   `muted` TINYINT NOT NULL DEFAULT 0,
+  `hidden` TINYINT NOT NULL DEFAULT 0 COMMENT '1 = left the room: kept off my list, my read position, mute and role kept',
   `removed_at` DATETIME NULL,
   `joined_at` DATETIME NOT NULL,
   PRIMARY KEY (`chat_members_id`),
