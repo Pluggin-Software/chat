@@ -439,4 +439,30 @@ final class AccessTest extends TestCase
 
         self::assertSame([], $this->access()->readable_ids());
     }
+    public function testUserCanReadFollowsTheRoomsRolesForSomeoneElse(): void
+    {
+        $this->db->insert('INSERT INTO users (user_id, user_first, user_last) VALUES (50, \'Eve\', \'R\')', []);
+        $this->db->insert('INSERT INTO user_registry (user_id, username, user_email, active, deleted) VALUES (50, \'e\', \'e@x\', 1, 0)', []);
+        $this->db->insert('INSERT INTO users (user_id, user_first, user_last) VALUES (51, \'Fay\', \'R\')', []);
+        $this->db->insert('INSERT INTO user_registry (user_id, username, user_email, active, deleted) VALUES (51, \'f\', \'f@x\', 1, 0)', []);
+        $this->db->insert('INSERT INTO user_roles_lu (user_id, user_roles_id) VALUES (50, :r)', ['r' => self::OTHER_ROLE]);
+
+        $open   = $this->access()->conversation($this->insertRoom());
+        $staff  = $this->access()->conversation($this->insertRoom(['read_roles' => (string) self::OTHER_ROLE]));
+
+        $this->assertTrue($this->access()->user_can_read($open, 51));
+        $this->assertTrue($this->access()->user_can_read($staff, 50));
+        $this->assertFalse($this->access()->user_can_read($staff, 51));
+        $this->assertFalse($this->access()->user_can_read($open, 999), 'no such account');
+    }
+
+    public function testUserCanReadADmOnlyAsALiveMember(): void
+    {
+        $this->db->insert('INSERT INTO user_registry (user_id, username, user_email, active, deleted) VALUES (50, \'e\', \'e@x\', 1, 0)', []);
+        $this->db->insert('INSERT INTO user_registry (user_id, username, user_email, active, deleted) VALUES (51, \'f\', \'f@x\', 1, 0)', []);
+        $dm = $this->access()->conversation($this->insertDm(42, 50));
+
+        $this->assertTrue($this->access()->user_can_read($dm, 50));
+        $this->assertFalse($this->access()->user_can_read($dm, 51));
+    }
 }

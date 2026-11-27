@@ -41,6 +41,12 @@ trait ChatHarness
         $this->db = new SqliteDB();
         ChatSchema::create($this->db);
 
+        // DB::insert(..., true) asks MySQL's LAST_INSERT_ID(); SQLite calls
+        // the same thing last_insert_rowid(), so the production code that
+        // needs a new id runs unchanged here.
+        $pdo = $this->db->pdo;
+        $pdo->createFunction('LAST_INSERT_ID', static fn(): int => (int) $pdo->lastInsertId(), 0);
+
         $this->scratch = sys_get_temp_dir() . '/chat_test_' . bin2hex(random_bytes(6));
         mkdir($this->scratch . '/config', 0700, true);
 

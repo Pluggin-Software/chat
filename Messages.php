@@ -1,0 +1,332 @@
+<?php
+declare(strict_types=0);
+
+namespace estuaries_modules\Chat;
+
+use estuaries\Core;
+use estuaries\Flood;
+
+/**
+ * Sending, history, threads and the change poll.
+ *
+ * A body is sealed before it is written (Sealer) and indexed as whole-word
+ * tokens; nothing in chat_messages or chat_tokens holds the plaintext. Every
+ * read goes through Presenter, which opens the body for the person asking.
+ */
+final class Messages
+{
+    public const MAX_BODY     = 4000;
+    public const PAGE         = 50;
+    public const FLOOD_EVENT  = 'chat_send';
+    public const FLOOD_LIMIT  = 20;
+    public const FLOOD_WINDOW = 60;
+
+    /** The most rows one poll answers with; the client asks again for the rest. */
+    public const MAX_CHANGES = 200;
+
+    private Core $core;
+    private Access $access;
+    private Sealer $sealer;
+    private Flood $flood;
+    private ?Notifier $notifier;
+    private Presenter $presenter;
+
+    public function __construct(Core $core, Access $access, Sealer $sealer, ?Flood $flood = null, ?Notifier $notifier = null)
+    {
+        $this->core      = $core;
+        $this->access    = $access;
+        $this->sealer    = $sealer;
+        $this->flood     = $flood ?? new Flood($core->db);
+        $this->notifier  = $notifier;
+        $this->presenter = new Presenter($core, $sealer);
+    }
+
+    /** @return array{ok:bool, message?:string, id?:int} */
+    public function send(int $conversation_id, string $body, int $parent_id = 0, array $attachment_ids = []): array
+    {
+        $me = $this->access->me();
+        if ($me === 0) {
+            return self::refuse('Sign in to send messages');
+        }
+
+        $conv = $this->access->conversation($conversation_id);
+        if ($conv === null) {
+            return self::refuse("That conversation isn't there any more");
+        }
+
+        if (!$this->access->can_post($conv)) {
+            return self::refuse($this->why_not($conv));
+        }
+
+        if (!$this->flood->is_allowed(self::FLOOD_EVENT, (string) $me, self::FLOOD_LIMIT, self::FLOOD_WINDOW)) {
+            return self::refuse("You're sending messages too fast — wait a moment");
+        }
+
+        $body        = trim($body);
+        $attachments = $this->my_unsent_attachments($conversation_id, $me, $attachment_ids);
+
+        if ($body === '' && $attachments === []) {
+            return self::refuse('Write a message first');
+        }
+        if (mb_strlen($body) > self::MAX_BODY) {
+            return self::refuse('A message can be up to ' . number_format(self::MAX_BODY) . ' characters');
+        }
+
+        $parent_id = max(0, $parent_id);
+        if ($parent_id > 0) {
+            $parent = $this->core->db->select(
+                'SELECT parent_id FROM chat_messages
+                 WHERE chat_messages_id = :p AND conversation_id = :c AND deleted_at IS NULL
+                 LIMIT 1',
+                ['p' => $parent_id, 'c' => $conversation_id],
+                true
+            );
+            if (!is_array($parent) || $parent === []) {
+                return self::refuse('That message is gone, so there is nothing to reply to');
+            }
+            if ((int) $parent['parent_id'] !== 0) {
+                return self::refuse('Reply in the thread, not to a reply');
+            }
+        }
+
+        try {
+            $sealed = $this->sealer->seal($body);
+            $tokens = $this->sealer->tokens(Presenter::plain_mentions($body));
+        } catch (\RuntimeException $e) {
+            return self::refuse($e->getMessage());
+        }
+
+        $mentions = $this->mentions($conv, $body, $me);
+        $now      = date('Y-m-d H:i:s');
+        $db       = $this->core->db;
+
+        $db->begin_transaction();
+
+        $id = (int) $db->insert(
+            'INSERT INTO chat_messages (conversation_id, parent_id, user_id, body, created_at, changed_at)
+             VALUES (:c, :p, :me, :body, :now, :now2)',
+            ['c' => $conversation_id, 'p' => $parent_id, 'me' => $me, 'body' => $sealed, 'now' => $now, 'now2' => $now],
+            true
+        );
+        $ok = $id > 0;
+
+        foreach ($tokens as $token) {
+            $ok = $ok && $db->insert(
+                'INSERT INTO chat_tokens (message_id, conversation_id, token) VALUES (:m, :c, :t)',
+                ['m' => $id, 'c' => $conversation_id, 't' => $token]
+            );
+        }
+
+        foreach ($mentions as $user_id) {
+            $ok = $ok && $db->insert(
+                'INSERT INTO chat_mentions (message_id, user_id) VALUES (:m, :u)',
+                ['m' => $id, 'u' => $user_id]
+            );
+        }
+
+        foreach ($attachments as $attachment_id) {
+            $ok = $ok && $db->update(
+                'UPDATE chat_attachments SET message_id = :m
+                 WHERE chat_attachments_id = :a AND user_id = :me AND message_id = 0 AND conversation_id = :c',
+                ['m' => $id, 'a' => $attachment_id, 'me' => $me, 'c' => $conversation_id]
+            );
+        }
+
+        if ($parent_id > 0) {
+            $ok = $ok && $db->update(
+                'UPDATE chat_messages SET reply_count = reply_count + 1, last_reply_at = :now, changed_at = :now2
+                 WHERE chat_messages_id = :p',
+                ['now' => $now, 'now2' => $now, 'p' => $parent_id]
+            );
+        } else {
+            $ok = $ok && $db->update(
+                'UPDATE chat_conversations SET last_message_id = :m WHERE chat_conversations_id = :c',
+                ['m' => $id, 'c' => $conversation_id]
+            );
+        }
+
+        if (!$ok) {
+            $db->roll_back();
+
+            return self::refuse("Your message couldn't be sent — try again");
+        }
+
+        $this->flood->register(self::FLOOD_EVENT, (string) $me, self::FLOOD_WINDOW);
+        $db->commit();
+
+        $this->notifier()->message_sent(
+            $conv,
+            ['chat_messages_id' => $id, 'conversation_id' => $conversation_id, 'user_id' => $me, 'parent_id' => $parent_id],
+            $body,
+            $mentions
+        );
+
+        return ['ok' => true, 'id' => $id];
+    }
+
+    /**
+     * The newest PAGE messages before $before_id (0 = the latest), oldest
+     * first. $parent_id 0 is the main timeline; otherwise that thread's
+     * replies.
+     *
+     * @return list<array> presented messages
+     */
+    public function history(int $conversation_id, int $before_id = 0, int $parent_id = 0): array
+    {
+        if (!$this->readable($conversation_id)) {
+            return [];
+        }
+
+        $params = ['c' => $conversation_id, 'p' => max(0, $parent_id)];
+        $before = '';
+        if ($before_id > 0) {
+            $before = ' AND chat_messages_id < :b';
+            $params['b'] = $before_id;
+        }
+
+        $rows = $this->core->db->select(
+            'SELECT * FROM chat_messages
+             WHERE conversation_id = :c AND parent_id = :p' . $before . '
+             ORDER BY chat_messages_id DESC
+             LIMIT ' . self::PAGE,
+            $params
+        ) ?: [];
+
+        return $this->presenter->messages(array_reverse($rows));
+    }
+
+    /**
+     * What the open page has not seen: messages newer than $after_id, and
+     * any changed (edited, deleted, reacted to, replied to) at or after
+     * $since — the server_time the previous poll returned. Top-level and
+     * thread replies both; the client sorts them.
+     *
+     * @return array{messages: list<array>, server_time: string}
+     */
+    public function changes(int $conversation_id, int $after_id, string $since): array
+    {
+        // taken before the read, so nothing written during it is missed next time
+        $server_time = date('Y-m-d H:i:s');
+
+        if (!$this->readable($conversation_id)) {
+            return ['messages' => [], 'server_time' => $server_time];
+        }
+
+        $params = ['c' => $conversation_id, 'a' => max(0, $after_id)];
+        $where  = 'chat_messages_id > :a';
+        if (preg_match('/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/', $since) === 1) {
+            $where .= ' OR changed_at >= :s';
+            $params['s'] = $since;
+        }
+
+        $rows = $this->core->db->select(
+            'SELECT * FROM chat_messages
+             WHERE conversation_id = :c AND (' . $where . ')
+             ORDER BY chat_messages_id
+             LIMIT ' . self::MAX_CHANGES,
+            $params
+        ) ?: [];
+
+        return ['messages' => $this->presenter->messages($rows), 'server_time' => $server_time];
+    }
+
+    /** One presented message, or null if it is not there or I cannot read its conversation. */
+    public function message(int $id): ?array
+    {
+        $row = $this->core->db->select(
+            'SELECT * FROM chat_messages WHERE chat_messages_id = :id LIMIT 1',
+            ['id' => $id],
+            true
+        );
+
+        if (!is_array($row) || $row === [] || !$this->readable((int) $row['conversation_id'])) {
+            return null;
+        }
+
+        return $this->presenter->message($row);
+    }
+
+    /** Why can_post() said no, in the words the composer shows. */
+    private function why_not(array $conv): string
+    {
+        if ($this->access->can_read($conv)) {
+            if ($this->access->is_muted($this->access->me())) {
+                return "You've been muted";
+            }
+            if (($conv['kind'] ?? '') === 'dm' && ($conv['archived_at'] ?? null) === null) {
+                return "You can't message this person";
+            }
+        }
+
+        return "You can't post in this room";
+    }
+
+    /**
+     * The ids in @[Name](user:42) tokens, de-duplicated, kept only for
+     * people (other than me) who can read this conversation.
+     *
+     * @return list<int>
+     */
+    private function mentions(array $conv, string $body, int $me): array
+    {
+        if (preg_match_all(Presenter::MENTION_PATTERN, $body, $matches) === 0) {
+            return [];
+        }
+
+        $ids = [];
+        foreach (array_unique(array_map('intval', $matches[2])) as $id) {
+            if ($id > 0 && $id !== $me && $this->access->user_can_read($conv, $id)) {
+                $ids[] = $id;
+            }
+        }
+
+        return $ids;
+    }
+
+    /**
+     * The asked-for attachment ids that I uploaded to this conversation and
+     * have not sent yet (the same test the linking UPDATE makes).
+     *
+     * @return list<int>
+     */
+    private function my_unsent_attachments(int $conversation_id, int $me, array $attachment_ids): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $attachment_ids), static fn(int $id): bool => $id > 0)));
+        if ($ids === []) {
+            return [];
+        }
+
+        $params       = ['c' => $conversation_id, 'me' => $me];
+        $placeholders = [];
+        foreach ($ids as $i => $id) {
+            $placeholders[] = ':a' . $i;
+            $params['a' . $i] = $id;
+        }
+
+        $rows = $this->core->db->select(
+            'SELECT chat_attachments_id FROM chat_attachments
+             WHERE conversation_id = :c AND user_id = :me AND message_id = 0
+               AND chat_attachments_id IN (' . implode(', ', $placeholders) . ')',
+            $params
+        ) ?: [];
+
+        return array_map(static fn(array $r): int => (int) $r['chat_attachments_id'], $rows);
+    }
+
+    private function readable(int $conversation_id): bool
+    {
+        $conv = $this->access->conversation($conversation_id);
+
+        return $this->access->me() !== 0 && $conv !== null && $this->access->can_read($conv);
+    }
+
+    private function notifier(): Notifier
+    {
+        return $this->notifier ??= new Notifier($this->core, $this->access);
+    }
+
+    private static function refuse(string $message): array
+    {
+        return ['ok' => false, 'message' => $message];
+    }
+}

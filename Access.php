@@ -132,6 +132,39 @@ final class Access
         return $this->member($id, $this->me()) !== null;
     }
 
+    /**
+     * can_read() for someone other than me: whether $user_id (an active
+     * account) can read $conv. Used to filter @mentions and bells to people
+     * who could open the conversation they are pointed at.
+     */
+    public function user_can_read(array $conv, int $user_id): bool
+    {
+        if ($user_id <= 0 || !$this->is_other_user_active($user_id)) {
+            return false;
+        }
+
+        $id = (int) ($conv['chat_conversations_id'] ?? 0);
+
+        if ((string) ($conv['kind'] ?? '') !== 'room') {
+            return $this->member($id, $user_id) !== null;
+        }
+
+        $roles         = $this->roles_for($user_id);
+        $admin_role_id = (int) ($this->chat_roles['[Chat] Admin'] ?? 0);
+
+        if (Authentication::is_allowed($roles, [1, 2, $admin_role_id])) {
+            return true;
+        }
+
+        if ($this->was_removed($id, $user_id)) {
+            return false;
+        }
+
+        $read_roles = (string) ($conv['read_roles'] ?? '');
+
+        return $read_roles === '' || Authentication::visible_to($roles, $this->parse_roles($read_roles));
+    }
+
     public function can_post(array $conv): bool
     {
         if (!$this->can_read($conv)) {
