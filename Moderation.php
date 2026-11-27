@@ -5,6 +5,7 @@ namespace estuaries_modules\Chat;
 
 use estuaries\Core;
 use estuaries\CoreNotifications;
+use estuaries\Flood;
 
 /**
  * Blocking (Task 8), reports, removal from a room or group, and site-wide
@@ -17,9 +18,15 @@ use estuaries\CoreNotifications;
  * that; this class only writes and lists the rows.
  *
  * A report is one row in chat_reports per (message, reporter), open until a
- * moderator of the message's conversation handles it. Handling it closes
- * every other open report on the same message too — one message, one
- * outcome, however many people flagged it.
+ * moderator of the message's conversation — or any chat admin, in any
+ * conversation, even one they cannot otherwise read — handles it. Handling
+ * it closes every other open report on the same message too, and clears
+ * every closed report's own bells. Reporting is a disclosure the reporter
+ * consents to: the reported message's body at report time is sealed into
+ * the report's own `snapshot` column, and a chat admin hears about every
+ * report regardless of whether they can read the conversation it is in —
+ * a dm and a group whose only admin wrote the reported message would
+ * otherwise reach nobody who could act on it.
  *
  * A mute is one row in chat_mutes, read by Access::is_muted() (and so
  * Access::can_post()/why_not_post()) everywhere a send, edit or react would
@@ -31,24 +38,34 @@ final class Moderation
     public const REASON_MAX      = 500;
     public const MUTE_REASON_MAX = 255;
 
+    public const REPORT_FLOOD_EVENT  = 'chat_report';
+    public const REPORT_FLOOD_LIMIT  = 10;
+    public const REPORT_FLOOD_WINDOW = 600;
+
     private Core $core;
     private Access $access;
     private string $chat_url;
     private ?CoreNotifications $bells;
     private ?Messages $messages;
+    private ?Flood $flood;
+    private ?Sealer $sealer;
 
     public function __construct(
         Core $core,
         Access $access,
         string $chat_url = '/chat',
         ?CoreNotifications $bells = null,
-        ?Messages $messages = null
+        ?Messages $messages = null,
+        ?Flood $flood = null,
+        ?Sealer $sealer = null
     ) {
         $this->core     = $core;
         $this->access   = $access;
         $this->chat_url = $chat_url;
         $this->bells    = $bells;
         $this->messages = $messages;
+        $this->flood    = $flood;
+        $this->sealer   = $sealer;
     }
 
     /* -------------------------------------------------------- blocking */
@@ -115,12 +132,15 @@ final class Moderation
     /* ---------------------------------------------------------- reports */
 
     /**
-     * Anyone who can read the message's conversation may report it — not
-     * only someone who may post there. Refuses a second OPEN report from
-     * the same person on the same message (one already handled may be
-     * reported again, since it is no longer open). Bells the conversation's
-     * own admins and every active [Chat] Admin who can still read the
-     * conversation, never the reporter.
+     * Anyone who can read the message's conversation, other than its
+     * author, may report it — not only someone who may post there.
+     * Refuses a second OPEN report from the same person on the same
+     * message (one already handled may be reported again, since it is no
+     * longer open), and flood-limits reporting itself. The reported
+     * message's opened body is sealed into the report's own `snapshot`
+     * column at this moment — a disclosure the reporter consents to by
+     * reporting, independent of whatever the message says later (an edit,
+     * even a delete, never changes it).
      *
      * @return array{ok:bool, message?:string, id?:int}
      */
@@ -141,6 +161,14 @@ final class Moderation
             return self::refuse(Access::NOT_THERE);
         }
 
+        if ((int) $row['user_id'] === $me) {
+            return self::refuse("You can't report your own message");
+        }
+
+        if (!$this->flood()->is_allowed(self::REPORT_FLOOD_EVENT, (string) $me, self::REPORT_FLOOD_LIMIT, self::REPORT_FLOOD_WINDOW)) {
+            return self::refuse("You're reporting too fast — wait a few minutes.");
+        }
+
         $existing = $this->core->db->select(
             "SELECT 1 AS x FROM chat_reports WHERE message_id = :m AND reported_by = :u AND status = 'open' LIMIT 1",
             ['m' => $message_id, 'u' => $me],
@@ -150,29 +178,37 @@ final class Moderation
             return self::refuse("You've already reported this message");
         }
 
-        $reason = mb_substr(trim($reason), 0, self::REASON_MAX);
+        $reason   = mb_substr(trim($reason), 0, self::REASON_MAX);
+        $snapshot = $this->sealer()->seal($this->opened_body($row));
 
         $id = (int) $this->core->db->insert(
-            "INSERT INTO chat_reports (message_id, reported_by, reason, status, created_at)
-             VALUES (:m, :u, :r, 'open', :now)",
-            ['m' => $message_id, 'u' => $me, 'r' => $reason, 'now' => self::now()],
+            "INSERT INTO chat_reports (message_id, reported_by, reason, status, snapshot, created_at)
+             VALUES (:m, :u, :r, 'open', :s, :now)",
+            ['m' => $message_id, 'u' => $me, 'r' => $reason, 's' => $snapshot, 'now' => self::now()],
             true
         );
         if ($id === 0) {
             return self::refuse("That report couldn't be sent — try again");
         }
 
+        $this->flood()->register(self::REPORT_FLOOD_EVENT, (string) $me, self::REPORT_FLOOD_WINDOW);
         $this->notify_report($id, $conv, $message_id, $me, $reason);
 
         return ['ok' => true, 'id' => $id];
     }
 
     /**
-     * remove → the message is deleted (Messages::delete(), as the
-     * moderator handling the report) and the report's status becomes
+     * remove → the message is deleted (Messages::delete_as_moderator(), as
+     * the moderator handling the report — never the ordinary delete(),
+     * whose own can_read() gate would refuse a chat admin acting outside a
+     * conversation they can read) and the report's status becomes
      * 'removed'; dismiss → 'dismissed'. Either way closes every OTHER open
-     * report on the same message too, with the same handled_by/handled_at,
-     * so one message has one outcome however many people flagged it.
+     * report on the same message too (same handled_by/handled_at — one
+     * message, one outcome, however many people flagged it) and clears
+     * every closed report's own bells. A chat admin may handle any report
+     * at all, even in a conversation they cannot read (the same disclosure
+     * report() already made); a moderator who is not a chat admin still
+     * needs can_read() and can_moderate() of that one conversation.
      *
      * @return array{ok:bool, message?:string}
      */
@@ -203,13 +239,14 @@ final class Moderation
         }
 
         $conv = $this->access->conversation((int) $message['conversation_id']);
-        if ($conv === null || !$this->access->can_read($conv)) {
+        if ($conv === null) {
             return self::refuse(Access::NOT_THERE);
         }
 
-        // a room admin who does not run THIS room (or a group admin who
-        // does not run THIS group) is refused here, the same as anyone else
-        if (!$this->access->can_moderate($conv)) {
+        $is_chat_admin = $this->access->is_chat_admin();
+        if (!$is_chat_admin && (!$this->access->can_read($conv) || !$this->access->can_moderate($conv))) {
+            // a room admin who does not run THIS room (or a group admin who
+            // does not run THIS group) is refused here, the same as anyone else
             return self::refuse("You can't handle reports in this conversation");
         }
 
@@ -218,7 +255,7 @@ final class Moderation
         }
 
         if ($action === 'remove' && ($message['deleted_at'] ?? null) === null) {
-            $result = $this->messages()->delete($message_id);
+            $result = $this->messages()->delete_as_moderator($message_id);
             if (!$result['ok']) {
                 return $result;
             }
@@ -227,25 +264,58 @@ final class Moderation
         $now    = self::now();
         $status = $action === 'remove' ? 'removed' : 'dismissed';
 
-        $this->core->db->update(
+        // the delete above (when there was one) already committed its own
+        // transaction — Messages::delete_as_moderator()'s write cannot be
+        // undone by a later roll_back here, so this status write is its own
+        // check instead of a shared transaction: a failure here is reported
+        // as a failure (never a false "ok"), and the report stays open for
+        // a retry rather than silently claiming to be handled
+        $ok = $this->core->db->update(
             "UPDATE chat_reports SET status = :status, handled_by = :by, handled_at = :now
              WHERE message_id = :m AND status = 'open'",
             ['status' => $status, 'by' => $me, 'now' => $now, 'm' => $message_id]
         );
+        if (!$ok) {
+            return self::refuse("That couldn't be saved — try again");
+        }
+
+        $this->clear_report_bells($message_id, $conv);
 
         return ['ok' => true];
     }
 
-    /** Every open report, newest first, with the message's conversation_id — for the admin list (Task 15 filters it to what the viewer may handle). */
-    public function open_reports(): array
+    /**
+     * Every open report, newest first, with the message's conversation_id
+     * joined in and its snapshot opened — for the admin list (Task 15
+     * builds the screen; $filter's only key so far is 'conversation_id',
+     * to narrow to one conversation's own reports).
+     *
+     * @return list<array>
+     */
+    public function open_reports(array $filter = []): array
     {
-        return $this->core->db->select(
+        $params = [];
+        $where  = "r.status = 'open'";
+        if (isset($filter['conversation_id'])) {
+            $where         .= ' AND m.conversation_id = :c';
+            $params['c']    = (int) $filter['conversation_id'];
+        }
+
+        $rows = $this->core->db->select(
             "SELECT r.*, m.conversation_id AS conversation_id
              FROM chat_reports r
              JOIN chat_messages m ON m.chat_messages_id = r.message_id
-             WHERE r.status = 'open'
-             ORDER BY r.chat_reports_id DESC"
+             WHERE {$where}
+             ORDER BY r.chat_reports_id DESC",
+            $params
         ) ?: [];
+
+        foreach ($rows as $i => $row) {
+            $opened             = $this->sealer()->open((string) ($row['snapshot'] ?? ''));
+            $rows[$i]['snapshot'] = $opened ?? Presenter::UNREADABLE;
+        }
+
+        return $rows;
     }
 
     /* ------------------------------------------------------ membership */
@@ -253,10 +323,14 @@ final class Moderation
     /**
      * A moderator removes someone from a room or group — never a dm, which
      * has no roster to remove anyone from (Access::can_moderate() answers
-     * true for a dm only to a chat admin, who still can't do this). The row
-     * is created when there is none (a room reader who never joined), so a
-     * mere role-reader is refused the same as a member: the removal always
-     * lands, and rejoin()/browse_rooms() already exclude a removed row.
+     * true for a dm only to a chat admin, who still can't do this), and
+     * never a chat admin, an Admin or a Super User (Access::is_allowed()'s
+     * own escalation would make the removal meaningless the moment they
+     * acted again — refused outright rather than reporting a hollow
+     * success). The row is created when there is none (a room reader who
+     * never joined), so a mere role-reader is refused the same as a
+     * member: the removal always lands, and rejoin()/browse_rooms()
+     * already exclude a removed row.
      *
      * @return array{ok:bool, message?:string}
      */
@@ -288,6 +362,9 @@ final class Moderation
         if ($target === $me) {
             return self::refuse('Use Leave to take yourself out');
         }
+        if ($this->protected_from_removal($target)) {
+            return self::refuse("Chat admins can't be removed.");
+        }
 
         $now = self::now();
         $row = $this->core->db->select(
@@ -310,6 +387,39 @@ final class Moderation
         }
 
         return $ok ? ['ok' => true] : ['ok' => false, 'message' => "That person couldn't be removed"];
+    }
+
+    /**
+     * Whether $user_id holds a Super User, an Admin, or a [Chat] Admin role
+     * — a chat admin removing one of these from a room or group would
+     * never actually keep them out (their own role already sees
+     * everything a chat admin does), so remove_member() refuses rather
+     * than reporting a success that changes nothing. Public: the Members
+     * panel (Chat::ajax_members_list()) marks these rows unremovable
+     * before anyone clicks Remove, rather than only refusing after.
+     */
+    public function protected_from_removal(int $user_id): bool
+    {
+        $roles  = [1, 2];
+        $chat_admin_role = $this->access->chat_admin_role_id();
+        if ($chat_admin_role > 0) {
+            $roles[] = $chat_admin_role;
+        }
+
+        $params       = ['u' => $user_id];
+        $placeholders = [];
+        foreach ($roles as $i => $role) {
+            $placeholders[] = ':r' . $i;
+            $params['r' . $i] = $role;
+        }
+
+        $row = $this->core->db->select(
+            'SELECT 1 AS x FROM user_roles_lu WHERE user_id = :u AND user_roles_id IN (' . implode(', ', $placeholders) . ') LIMIT 1',
+            $params,
+            true
+        );
+
+        return is_array($row) && $row !== [];
     }
 
     /* ----------------------------------------------------------- mutes */
@@ -422,17 +532,47 @@ final class Moderation
     }
 
     /**
-     * The conversation's own admins (member role 'admin', live) plus every
-     * active [Chat] Admin — minus the reporter, minus anyone who can no
-     * longer read the conversation (a chat admin unrelated to a dm or group
-     * they are not a member of, in particular).
-     *
-     * @return list<int>
+     * The message's body, opened and with its @mentions rendered as plain
+     * "@Name" — the same shape Presenter::message() would show the
+     * reporter, since they have already proven they can read it. Never
+     * returns null: an unreadable sealed value shows Presenter::UNREADABLE,
+     * the same text a reader sees in the conversation itself.
      */
-    private function report_recipient_ids(array $conv, int $reporter): array
+    private function opened_body(array $message_row): string
     {
-        $ids  = [];
-        $kind = (string) ($conv['kind'] ?? '');
+        $opened = $this->sealer()->open((string) ($message_row['body'] ?? ''));
+        if ($opened === null) {
+            return Presenter::UNREADABLE;
+        }
+
+        $ids = Presenter::mention_ids($opened);
+        if ($ids === []) {
+            return $opened;
+        }
+
+        return Presenter::render_mentions($opened, Presenter::lookup_names($this->core, $ids));
+    }
+
+    /**
+     * The conversation's own admins (member role 'admin', live, and only
+     * while they can still read it — a removed admin hears no more about a
+     * room they were taken out of) plus every active [Chat] Admin (or,
+     * where none exists, every active Super User, so a site with no chat
+     * admin still hears about a report) — minus the reporter. Chat
+     * admins and that Super User fallback are never filtered by readability: a report is
+     * a disclosure the reporter consents to, so they hear about every
+     * report regardless of whether they personally could open that
+     * conversation.
+     *
+     * @return array<int,bool> recipient user id => whether THEY can read
+     *                          the conversation (decides the bell's link:
+     *                          straight to the message, or to the Reports
+     *                          screen for someone who cannot open it)
+     */
+    private function report_recipients(array $conv, int $reporter): array
+    {
+        $recipients = [];
+        $kind       = (string) ($conv['kind'] ?? '');
 
         if ($kind === 'room' || $kind === 'group') {
             $rows = $this->core->db->select(
@@ -440,20 +580,25 @@ final class Moderation
                 ['c' => (int) ($conv['chat_conversations_id'] ?? 0)]
             ) ?: [];
             foreach ($rows as $row) {
-                $ids[(int) $row['user_id']] = true;
+                $id = (int) $row['user_id'];
+                if ($this->access->user_can_read($conv, $id)) {
+                    $recipients[$id] = true;
+                }
             }
         }
 
-        foreach ($this->chat_admin_user_ids() as $id) {
-            $ids[$id] = true;
+        $chat_admins = $this->chat_admin_user_ids();
+        $escalation  = $chat_admins !== [] ? $chat_admins : $this->super_user_ids();
+
+        foreach ($escalation as $id) {
+            if (!isset($recipients[$id])) {
+                $recipients[$id] = $this->access->user_can_read($conv, $id);
+            }
         }
 
-        unset($ids[$reporter]);
+        unset($recipients[$reporter]);
 
-        return array_values(array_filter(
-            array_keys($ids),
-            fn(int $id): bool => $this->access->user_can_read($conv, $id)
-        ));
+        return $recipients;
     }
 
     /**
@@ -481,57 +626,101 @@ final class Moderation
         return array_map(static fn(array $row): int => (int) $row['user_id'], $rows);
     }
 
+    /** @return list<int> active, non-deleted Super Users (role 1) — the fallback when nobody holds [Chat] Admin. */
+    private function super_user_ids(): array
+    {
+        $rows = $this->core->db->select(
+            'SELECT lu.user_id FROM user_roles_lu lu
+             JOIN user_registry r ON r.user_id = lu.user_id
+             WHERE lu.user_roles_id = 1 AND r.active = 1 AND r.deleted = 0'
+        ) ?: [];
+
+        return array_map(static fn(array $row): int => (int) $row['user_id'], $rows);
+    }
+
     private function notify_report(int $report_id, array $conv, int $message_id, int $reporter, string $reason): void
     {
-        $recipients = $this->report_recipient_ids($conv, $reporter);
+        $recipients = $this->report_recipients($conv, $reporter);
         if ($recipients === []) {
             return;
         }
 
         $conversation_id = (int) ($conv['chat_conversations_id'] ?? 0);
-        $name            = $this->conversation_display_name($conv);
-        $title           = 'A message was reported in ' . $name;
+        $title           = $this->report_title($conv);
         $content         = $reason !== '' ? $reason : 'A message was flagged for review.';
-        $link            = rtrim($this->chat_url, '/') . '/m~/c/' . $conversation_id . '?m=' . $message_id;
+        $message_link    = rtrim($this->chat_url, '/') . '/m~/c/' . $conversation_id . '?m=' . $message_id;
+        $reports_link    = rtrim($this->chat_url, '/') . '/m~/manage/reports';
 
-        foreach ($recipients as $id) {
+        foreach ($recipients as $id => $can_read) {
             $this->bells()->add_notification(
                 $reporter,
                 $title,
                 $content,
                 [$id],
-                $link,
+                $can_read ? $message_link : $reports_link,
                 'Review',
                 'chat_report_' . $report_id . '_u' . $id
             );
         }
     }
 
-    /** A room's own name; an unnamed group or dm is everyone currently in it. */
-    private function conversation_display_name(array $conv): string
+    /**
+     * What the bell's title says, naming no content from the conversation
+     * (a dm's or a group's own existence is already visible to anyone
+     * reading that bell — chat admins and Super Users, the only people who
+     * ever see a bell for a conversation they cannot open — but what is
+     * SAID in it is not): "a direct message" / "a group" for a dm/group,
+     * the room's own name (never private) for a room.
+     */
+    private function report_title(array $conv): string
     {
-        $name = (string) ($conv['name'] ?? '');
-        if ($name !== '') {
-            return $name;
+        $kind = (string) ($conv['kind'] ?? '');
+        if ($kind === 'dm') {
+            return 'A message was reported in a direct message';
+        }
+        if ($kind === 'group') {
+            return 'A message was reported in a group';
         }
 
-        $ids = $this->core->db->select(
-            'SELECT user_id FROM chat_members WHERE conversation_id = :c AND removed_at IS NULL ORDER BY chat_members_id',
-            ['c' => (int) ($conv['chat_conversations_id'] ?? 0)]
+        return 'A message was reported in ' . (string) ($conv['name'] ?? '');
+    }
+
+    /**
+     * Clears every report ever filed on this message's own bell — not only
+     * the ones this call just closed: a token is per (report, recipient),
+     * so closing several open reports on one message means clearing
+     * several distinct token namespaces, and re-clearing an already-closed
+     * report's token (from an earlier handling) is a harmless no-op.
+     */
+    private function clear_report_bells(int $message_id, array $conv): void
+    {
+        $reports = $this->core->db->select(
+            'SELECT chat_reports_id, reported_by FROM chat_reports WHERE message_id = :m',
+            ['m' => $message_id]
         ) ?: [];
-        $member_ids = array_map(static fn(array $r): int => (int) $r['user_id'], $ids);
 
-        $names = Presenter::lookup_names($this->core, $member_ids);
-
-        return implode(', ', array_map(
-            static fn(int $id): string => $names[$id] ?? Presenter::NOBODY,
-            $member_ids
-        ));
+        foreach ($reports as $report) {
+            $report_id = (int) $report['chat_reports_id'];
+            $reporter  = (int) $report['reported_by'];
+            foreach (array_keys($this->report_recipients($conv, $reporter)) as $recipient_id) {
+                $this->bells()->delete_notification(null, 'chat_report_' . $report_id . '_u' . $recipient_id);
+            }
+        }
     }
 
     private function messages(): Messages
     {
-        return $this->messages ??= new Messages($this->core, $this->access, new Sealer($this->core->config_root));
+        return $this->messages ??= new Messages($this->core, $this->access, $this->sealer());
+    }
+
+    private function sealer(): Sealer
+    {
+        return $this->sealer ??= new Sealer($this->core->config_root);
+    }
+
+    private function flood(): Flood
+    {
+        return $this->flood ??= new Flood($this->core->db);
     }
 
     private function bells(): CoreNotifications

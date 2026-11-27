@@ -871,7 +871,12 @@ class Chat extends Modules implements ModulesInterface
         return $this->json(['ok' => true]);
     }
 
-    /** Live members of a room or group, named, for a moderator's Members panel. */
+    /**
+     * Live members of a room or group, named, for a moderator's Members
+     * panel — each marked `removable`: false for a chat admin, an Admin or
+     * a Super User, so the panel never offers Remove on someone it could
+     * only pretend to remove (Moderation::protected_from_removal()).
+     */
     public function ajax_members_list($get = [], $post = [])
     {
         $a = $this->access();
@@ -893,7 +898,11 @@ class Chat extends Modules implements ModulesInterface
 
         $members = [];
         foreach ($ids as $uid) {
-            $members[] = ['user_id' => $uid, 'name' => $names[$uid] ?? Presenter::NOBODY];
+            $members[] = [
+                'user_id'   => $uid,
+                'name'      => $names[$uid] ?? Presenter::NOBODY,
+                'removable' => !$this->moderation()->protected_from_removal($uid),
+            ];
         }
 
         return $this->json(['ok' => true, 'members' => $members]);
@@ -1379,7 +1388,9 @@ class Chat extends Modules implements ModulesInterface
             $this->access(),
             (string) ($this->links['index'] ?? '/chat'),
             $this->bells(),
-            $this->messages()
+            $this->messages(),
+            $this->flood(),
+            $this->sealer()
         ));
     }
 

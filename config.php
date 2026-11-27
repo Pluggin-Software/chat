@@ -21,10 +21,11 @@ $config = [
                               'chat_mentions', 'chat_reactions', 'chat_attachments', 'chat_blocks',
                               'chat_mutes', 'chat_reports', 'chat_export_log', 'chat_records_officers'],
     'roles'               => ['[Chat] Admin', '[Chat] Room Creator'],
-    // Message bodies and attachment original names are sealed with this
-    // server's secrets.key (Secrets), never copied between servers in the
-    // clear. Declared here so SealedColumnsTest and DevSnapshot find them.
-    'sealed'              => ['chat_messages' => ['body'], 'chat_attachments' => ['original_name']],
+    // Message bodies, attachment original names, and a report's snapshot of
+    // the reported message are sealed with this server's secrets.key
+    // (Secrets), never copied between servers in the clear. Declared here
+    // so SealedColumnsTest and DevSnapshot find them.
+    'sealed'              => ['chat_messages' => ['body'], 'chat_attachments' => ['original_name'], 'chat_reports' => ['snapshot']],
     'admin_link'          => 'manage_settings',
     'widget'              => ['title' => 'Chat', 'method' => 'widget'],
     'cron'                => ['chat_retention' => ['label' => 'Chat: delete messages past the retention setting',

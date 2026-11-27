@@ -70,7 +70,7 @@ trait ChatParts
 
     protected function moderation(): Moderation
     {
-        return new Moderation($this->core, $this->access(), '/chat', $this->bells, $this->messages());
+        return new Moderation($this->core, $this->access(), '/chat', $this->bells, $this->messages(), $this->flood, $this->sealer());
     }
 
     protected function reactions(): Reactions

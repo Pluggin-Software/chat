@@ -435,12 +435,8 @@ final class Messages
             return self::refuse('Sign in to use chat');
         }
 
-        $row = $this->core->db->select(
-            'SELECT * FROM chat_messages WHERE chat_messages_id = :id LIMIT 1',
-            ['id' => $id],
-            true
-        );
-        if (!is_array($row) || $row === [] || ($row['deleted_at'] ?? null) !== null) {
+        $row = $this->row_to_delete($id);
+        if ($row === null) {
             return self::refuse(Access::NOT_THERE);
         }
 
@@ -454,6 +450,61 @@ final class Messages
             return self::refuse("You can't delete this message");
         }
 
+        return $this->perform_delete($id, $row);
+    }
+
+    /**
+     * The same removal as delete(), for a chat admin already authorized by
+     * Moderation::handle_report() — a report is a disclosure the reporter
+     * consents to, so a chat admin may act on one even in a conversation
+     * they cannot otherwise read, which delete()'s own can_read() gate
+     * would refuse. Narrow on purpose: called only from handle_report(),
+     * never from a request handler directly, and the authorization (who
+     * may act on THIS report) happens one layer up, in Moderation — this
+     * only re-confirms the message itself still exists and is not already
+     * gone, the same as delete() does for everyone else.
+     *
+     * @return array{ok:bool, message?:string, id?:int}
+     */
+    public function delete_as_moderator(int $id): array
+    {
+        $me = $this->access->me();
+        if ($me === 0) {
+            return self::refuse('Sign in to use chat');
+        }
+
+        $row = $this->row_to_delete($id);
+        if ($row === null) {
+            return self::refuse(Access::NOT_THERE);
+        }
+
+        return $this->perform_delete($id, $row);
+    }
+
+    /** A live (not already deleted) message row, or null — shared by delete() and delete_as_moderator(). */
+    private function row_to_delete(int $id): ?array
+    {
+        $row = $this->core->db->select(
+            'SELECT * FROM chat_messages WHERE chat_messages_id = :id LIMIT 1',
+            ['id' => $id],
+            true
+        );
+
+        return (is_array($row) && $row !== [] && ($row['deleted_at'] ?? null) === null) ? $row : null;
+    }
+
+    /**
+     * The write itself: body cleared, tokens/mentions/reactions gone, the
+     * parent's reply_count/last_reply_at recomputed when this was a thread
+     * reply, then the attachment files (Messages::delete()'s own doc block
+     * has the detail on why that step runs after the commit). Shared by
+     * delete() and delete_as_moderator() — everything about WHO may call
+     * this already happened in the caller.
+     *
+     * @return array{ok:bool, message?:string, id?:int}
+     */
+    private function perform_delete(int $id, array $row): array
+    {
         $now = date('Y-m-d H:i:s');
         $db  = $this->core->db;
 

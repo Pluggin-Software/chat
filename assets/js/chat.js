@@ -2679,7 +2679,7 @@
             var name = document.createElement('span');
             name.textContent = m.name;
             li.appendChild(name);
-            if (m.user_id !== boot.me) {
+            if (m.user_id !== boot.me && m.removable !== false) {
                 var btn = document.createElement('button');
                 btn.type = 'button';
                 btn.className = 'chat-link-btn';

@@ -4,6 +4,7 @@ CREATE TABLE `chat_reports` (
   `reported_by` INT NOT NULL,
   `reason` VARCHAR(500) NOT NULL DEFAULT '',
   `status` ENUM('open','removed','dismissed') NOT NULL DEFAULT 'open',
+  `snapshot` MEDIUMTEXT NULL COMMENT 'the reported messages opened body at report time, sealed with the server secrets.key (estuaries\\Secrets); see config.php sealed. A disclosure the reporter consents to, so a chat admin who cannot read the conversation can still see what was reported.',
   `handled_by` INT NULL,
   `handled_at` DATETIME NULL,
   `created_at` DATETIME NOT NULL,

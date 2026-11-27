@@ -78,6 +78,23 @@ final class ModerationTest extends TestCase
         return (int) $this->db->select('SELECT COUNT(*) AS n FROM chat_reports', [], true)['n'];
     }
 
+    /** Reports $message_id as $reporter_id, restoring the acting user afterward, since a report never names its own author. */
+    private function reportAs(int $reporter_id, int $message_id, string $reason = ''): array
+    {
+        $before = $_SESSION['user'] ?? null;
+        $before_roles = $_SESSION['user_roles'] ?? [3];
+        $this->actAs($reporter_id, [3]);
+        $result = $this->moderation()->report($message_id, $reason);
+        if ($before !== null) {
+            $_SESSION['user'] = $before;
+            $_SESSION['user_roles'] = $before_roles;
+            $this->core->session = &$_SESSION;
+            $this->chat->session = $_SESSION;
+        }
+
+        return $result;
+    }
+
     // --- report -------------------------------------------------------------
 
     public function testReportCreatesOneOpenRowAndBellsTheRoomsAdminAndChatAdmins(): void
@@ -86,16 +103,18 @@ final class ModerationTest extends TestCase
         $this->grantChatAdmin(900);
         $room = $this->room();
         $this->makeAdmin($room, 43);
-        $mid = $this->messages()->send($room, 'off topic')['id'];
+        $mid = $this->messages()->send($room, 'off topic')['id']; // authored by 42 (me)
 
+        $this->actAs(44, [3]);
         $out = $this->call('ajax_report', ['message_id' => $mid, 'reason' => 'spam']);
 
         $this->assertTrue($out['ok']);
         $this->assertSame(1, $this->reportCount());
         $row = $this->db->select('SELECT * FROM chat_reports LIMIT 1', [], true);
         $this->assertSame('open', $row['status']);
-        $this->assertSame(42, (int) $row['reported_by']);
+        $this->assertSame(44, (int) $row['reported_by']);
         $this->assertSame('spam', $row['reason']);
+        $this->assertNotSame('', (string) $row['snapshot'], 'the reported body is sealed into the report');
         $this->assertEqualsCanonicalizing(
             [43, 900],
             $this->bells->recipients(),
@@ -105,13 +124,25 @@ final class ModerationTest extends TestCase
         $this->assertStringContainsString('A message was reported in', (string) $this->bells->added[0]['title']);
     }
 
+    public function testReportingMyOwnMessageIsRefused(): void
+    {
+        $room = $this->room();
+        $mid  = $this->messages()->send($room, 'off topic')['id']; // authored by 42 (me)
+
+        $result = $this->moderation()->report($mid, '');
+
+        $this->assertFalse($result['ok']);
+        $this->assertSame("You can't report your own message", $result['message']);
+        $this->assertSame(0, $this->reportCount());
+    }
+
     public function testASecondOpenReportByTheSamePersonOnTheSameMessageIsRefused(): void
     {
         $room = $this->room();
-        $mid  = $this->messages()->send($room, 'off topic')['id'];
-        $this->moderation()->report($mid, 'first');
+        $mid  = $this->messages()->send($room, 'off topic')['id']; // authored by 42
+        $this->reportAs(43, $mid, 'first');
 
-        $result = $this->moderation()->report($mid, 'again');
+        $result = $this->reportAs(43, $mid, 'again');
 
         $this->assertFalse($result['ok']);
         $this->assertSame(1, $this->reportCount());
@@ -136,7 +167,7 @@ final class ModerationTest extends TestCase
         $mid  = $this->messages()->send($room, 'gone soon')['id'];
         $this->messages()->delete($mid);
 
-        $result = $this->moderation()->report($mid, '');
+        $result = $this->reportAs(43, $mid, '');
 
         $this->assertFalse($result['ok']);
         $this->assertSame(Access::NOT_THERE, $result['message']);
@@ -154,14 +185,192 @@ final class ModerationTest extends TestCase
     {
         $room = $this->room();
         $this->makeAdmin($room, 42);
-        $mid   = $this->messages()->send($room, 'off topic')['id'];
-        $first = $this->moderation()->report($mid, 'first')['id'];
-        $this->moderation()->handle_report($first, 'dismiss');
+        $mid   = $this->messages()->send($room, 'off topic')['id']; // authored by 42
+        $first = $this->reportAs(43, $mid, 'first')['id'];
+        $this->moderation()->handle_report($first, 'dismiss'); // 42 is the room admin
 
-        $result = $this->moderation()->report($mid, 'again');
+        $result = $this->reportAs(43, $mid, 'again');
 
         $this->assertTrue($result['ok']);
         $this->assertSame(2, $this->reportCount());
+    }
+
+    public function testReportFloodLimitRefusesTooManyReportsTooFast(): void
+    {
+        $room  = $this->room();
+        $limit = \estuaries_modules\Chat\Moderation::REPORT_FLOOD_LIMIT;
+
+        for ($i = 1; $i <= $limit; $i++) {
+            $mid    = $this->messages()->send($room, "message {$i}")['id']; // authored by 42
+            $result = $this->reportAs(43, $mid, '');
+            $this->assertTrue($result['ok'], "report {$i} should still be allowed");
+        }
+
+        $last   = $this->messages()->send($room, 'one too many')['id'];
+        $result = $this->reportAs(43, $last, '');
+
+        $this->assertFalse($result['ok']);
+        $this->assertSame("You're reporting too fast — wait a few minutes.", $result['message']);
+    }
+
+    public function testASnapshotSurvivesALaterEditOfTheMessage(): void
+    {
+        $room = $this->room();
+        $this->makeAdmin($room, 42);
+        $mid = $this->messages()->send($room, 'original wording')['id'];
+        $report_id = $this->reportAs(43, $mid, '')['id'];
+
+        $this->messages()->edit($mid, 'edited wording, nothing like the original');
+
+        $open = $this->moderation()->open_reports();
+        $this->assertSame('original wording', $open[0]['snapshot']);
+        $this->assertSame($report_id, (int) $open[0]['chat_reports_id']);
+    }
+
+    // --- the disclosure fix: a chat admin hears about every report -----------------
+
+    public function testADmReportBellsAChatAdminWhoIsNotAParty(): void
+    {
+        $this->user(900, 'Chat', 'Admin');
+        $this->grantChatAdmin(900);
+        $dm = $this->conversations()->start_direct([43])['id']; // 42 + 43, 900 is no party to it
+        $mid = $this->messages()->send($dm, 'rude thing')['id']; // authored by 42
+        $this->bells->added = []; // the send itself rang 43 ("Ada sent you a message") — not what this test is about
+
+        $result = $this->reportAs(43, $mid, 'rude');
+
+        $this->assertTrue($result['ok']);
+        $this->assertSame([900], $this->bells->recipients(), 'the chat admin hears about it although they cannot read the dm');
+        $this->assertSame(
+            'A message was reported in a direct message',
+            $this->bells->added[0]['title'],
+            'the title names no content — not even that it is a dm with whom'
+        );
+        $this->assertStringContainsString(
+            '/m~/manage/reports',
+            (string) $this->bells->added[0]['link'],
+            'an admin who cannot read the dm is linked to the Reports screen, not the message'
+        );
+    }
+
+    public function testAChatAdminWhoIsNotAPartyCanHandleADmReport(): void
+    {
+        $this->user(900, 'Chat', 'Admin');
+        $this->grantChatAdmin(900);
+        $dm = $this->conversations()->start_direct([43])['id'];
+        $mid = $this->messages()->send($dm, 'rude thing')['id'];
+        $report_id = $this->reportAs(43, $mid, '')['id'];
+
+        $this->actAs(900, [self::CHAT_ADMIN_ROLE]);
+        $removed = $this->moderation()->handle_report($report_id, 'remove');
+
+        $this->assertTrue($removed['ok'], $removed['message'] ?? '');
+        // not this->messages()->message($mid): the chat admin acting here is
+        // not a party to the dm, so reading the message back through the
+        // ordinary readable() gate would answer null for them too
+        $row = $this->db->select('SELECT deleted_at FROM chat_messages WHERE chat_messages_id = :id', ['id' => $mid], true);
+        $this->assertNotNull($row['deleted_at']);
+    }
+
+    public function testAChatAdminWhoIsNotAPartyCanDismissADmReport(): void
+    {
+        $this->user(900, 'Chat', 'Admin');
+        $this->grantChatAdmin(900);
+        $dm = $this->conversations()->start_direct([43])['id'];
+        $mid = $this->messages()->send($dm, 'fine actually')['id'];
+        $report_id = $this->reportAs(43, $mid, '')['id'];
+
+        $this->actAs(900, [self::CHAT_ADMIN_ROLE]);
+        $dismissed = $this->moderation()->handle_report($report_id, 'dismiss');
+
+        $this->assertTrue($dismissed['ok'], $dismissed['message'] ?? '');
+        $row = $this->db->select('SELECT deleted_at FROM chat_messages WHERE chat_messages_id = :id', ['id' => $mid], true);
+        $this->assertNull($row['deleted_at']);
+    }
+
+    public function testAGroupReportReachesChatAdminsWhenTheGroupsOnlyAdminWroteTheMessage(): void
+    {
+        $this->user(900, 'Chat', 'Admin');
+        $this->grantChatAdmin(900);
+        $group = $this->conversations()->start_direct([43, 44])['id']; // 42 (me) is the group's only admin
+        $mid = $this->messages()->send($group, 'off topic')['id']; // 42 is also the author
+        $this->bells->added = []; // the send itself rang 43 and 44 — not what this test is about
+
+        $result = $this->reportAs(43, $mid, 'spam');
+
+        $this->assertTrue($result['ok']);
+        // 42 hears it too (they are still a live, readable group admin), but
+        // the bug this fixes is that the chat admin ALSO hears about it now,
+        // rather than the group's own admin being the only possible recipient
+        $this->assertEqualsCanonicalizing(
+            [42, 900],
+            $this->bells->recipients(),
+            "the group's own admin (who happens to have written the message) and the chat admin both hear about it"
+        );
+    }
+
+    public function testWithNoChatAdminTheFallbackIsActiveSuperUsers(): void
+    {
+        $this->user(1, 'Root', 'Account');
+        $this->grantSuperUser(1);
+        $dm = $this->conversations()->start_direct([43])['id'];
+        $mid = $this->messages()->send($dm, 'rude thing')['id'];
+        $this->bells->added = []; // the send itself rang 43 — not what this test is about
+
+        $result = $this->reportAs(43, $mid, '');
+
+        $this->assertTrue($result['ok']);
+        $this->assertSame([1], $this->bells->recipients(), 'nobody holds [Chat] Admin, so the Super User hears about it instead');
+    }
+
+    public function testANonReaderRoomAdminGetsNoReportBell(): void
+    {
+        $room = $this->room();
+        $this->makeAdmin($room, 43); // 43 administers the room...
+        $mid = $this->messages()->send($room, 'off topic')['id']; // authored by 42
+        // ...until they are removed from it (written directly: remove_member()
+        // itself needs a moderator to call it, which is a different rule this
+        // test is not about — see testARoomAdminRemovesAMemberWhoThenCannotRead…)
+        $this->db->update(
+            'UPDATE chat_members SET removed_at = :now WHERE conversation_id = :c AND user_id = 43',
+            ['now' => date('Y-m-d H:i:s'), 'c' => $room]
+        );
+
+        $result = $this->reportAs(44, $mid, '');
+
+        $this->assertTrue($result['ok']);
+        $this->assertSame([], $this->bells->recipients(), 'a removed admin hears nothing more about this room');
+    }
+
+    public function testHandlingAReportClearsItsBellForEveryRecipient(): void
+    {
+        $this->user(900, 'Chat', 'Admin');
+        $this->grantChatAdmin(900);
+        $room = $this->room();
+        $this->makeAdmin($room, 43);
+        $mid = $this->messages()->send($room, 'off topic')['id'];
+        $report_id = $this->reportAs(44, $mid, '')['id'];
+        $this->assertSame([], $this->bells->deleted_tokens);
+
+        $this->actAs(43, [3]); // the room's own admin handles it
+        $this->moderation()->handle_report($report_id, 'dismiss');
+
+        $this->assertContains('chat_report_' . $report_id . '_u43', $this->bells->deleted_tokens);
+        $this->assertContains('chat_report_' . $report_id . '_u900', $this->bells->deleted_tokens);
+    }
+
+    public function testHandlingOneReportClearsEveryOtherOpenReportsBellOnTheSameMessageToo(): void
+    {
+        $room = $this->room();
+        $this->makeAdmin($room, 42);
+        $mid = $this->messages()->send($room, 'off topic')['id'];
+        $r1 = $this->reportAs(43, $mid, 'a')['id'];
+        $r2 = $this->reportAs(44, $mid, 'b')['id'];
+
+        $this->moderation()->handle_report($r1, 'dismiss');
+
+        $this->assertContains('chat_report_' . $r1 . '_u42', $this->bells->deleted_tokens);
+        $this->assertContains('chat_report_' . $r2 . '_u42', $this->bells->deleted_tokens);
     }
 
     // --- remove_member --------------------------------------------------------
@@ -234,6 +443,19 @@ final class ModerationTest extends TestCase
         $this->assertContains(44, $this->conversations()->members($group));
     }
 
+    public function testAGroupAdminCanDeleteSomeoneElsesMessageInTheirGroup(): void
+    {
+        $group = $this->conversations()->start_direct([43, 44])['id']; // 42 (me) is the group's admin
+        $this->actAs(43, [3]);
+        $mid = $this->messages()->send($group, 'off topic')['id'];
+
+        $this->actAs(42, [3]);
+        $result = $this->messages()->delete($mid);
+
+        $this->assertTrue($result['ok']);
+        $this->assertTrue($this->messages()->message($mid)['deleted']);
+    }
+
     public function testAnOrdinaryGroupMemberCannotRemoveAnyone(): void
     {
         $group = $this->conversations()->start_direct([43, 44])['id'];
@@ -284,6 +506,55 @@ final class ModerationTest extends TestCase
         $result = $this->moderation()->remove_member($room, 0);
 
         $this->assertFalse($result['ok']);
+    }
+
+    public function testRemovingAChatAdminIsRefusedEvenThoughTheyAreAnOrdinaryMember(): void
+    {
+        $this->grantChatAdmin(43);
+        $room = $this->room();
+        $this->makeAdmin($room, 42);
+        $this->db->insert(
+            'INSERT INTO chat_members (conversation_id, user_id, role, joined_at) VALUES (:c, 43, :role, :now)',
+            ['c' => $room, 'role' => 'member', 'now' => date('Y-m-d H:i:s')]
+        );
+
+        $result = $this->moderation()->remove_member($room, 43);
+
+        $this->assertFalse($result['ok']);
+        $this->assertSame("Chat admins can't be removed.", $result['message']);
+    }
+
+    public function testRemovingASuperUserIsRefused(): void
+    {
+        $this->grantSuperUser(43);
+        $room = $this->room();
+        $this->makeAdmin($room, 42);
+
+        $result = $this->moderation()->remove_member($room, 43);
+
+        $this->assertFalse($result['ok']);
+        $this->assertSame("Chat admins can't be removed.", $result['message']);
+    }
+
+    public function testAjaxMembersListMarksAChatAdminUnremovable(): void
+    {
+        $this->grantChatAdmin(43);
+        $room = $this->room();
+        $this->makeAdmin($room, 42);
+        $this->db->insert(
+            'INSERT INTO chat_members (conversation_id, user_id, role, joined_at) VALUES (:c, 43, :role, :now)',
+            ['c' => $room, 'role' => 'member', 'now' => date('Y-m-d H:i:s')]
+        );
+
+        $out = $this->call('ajax_members_list', ['conversation_id' => $room]);
+
+        $this->assertTrue($out['ok']);
+        $byId = [];
+        foreach ($out['members'] as $m) {
+            $byId[(int) $m['user_id']] = $m;
+        }
+        $this->assertFalse($byId[43]['removable']);
+        $this->assertTrue($byId[42]['removable']);
     }
 
     // --- mute ----------------------------------------------------------------
@@ -417,7 +688,7 @@ final class ModerationTest extends TestCase
         $this->makeAdmin($room, 42);
         $this->actAs(43, [3]);
         $mid = $this->messages()->send($room, 'off topic')['id'];
-        $report_id = $this->moderation()->report($mid, '')['id'];
+        $report_id = $this->reportAs(44, $mid, '')['id'];
 
         $this->actAs(42, [3]);
         $result = $this->moderation()->handle_report($report_id, 'remove');
@@ -435,12 +706,9 @@ final class ModerationTest extends TestCase
         $room = $this->room();
         $this->makeAdmin($room, 42);
         $mid = $this->messages()->send($room, 'off topic')['id'];
-        $this->actAs(43, [3]);
-        $r1 = $this->moderation()->report($mid, 'a')['id'];
-        $this->actAs(44, [3]);
-        $r2 = $this->moderation()->report($mid, 'b')['id'];
+        $r1 = $this->reportAs(43, $mid, 'a')['id'];
+        $r2 = $this->reportAs(44, $mid, 'b')['id'];
 
-        $this->actAs(42, [3]);
         $this->moderation()->handle_report($r1, 'dismiss');
 
         $row1 = $this->db->select('SELECT status FROM chat_reports WHERE chat_reports_id = :id', ['id' => $r1], true);
@@ -454,7 +722,7 @@ final class ModerationTest extends TestCase
         $room = $this->room();
         $this->makeAdmin($room, 42);
         $mid = $this->messages()->send($room, 'fine actually')['id'];
-        $report_id = $this->moderation()->report($mid, '')['id'];
+        $report_id = $this->reportAs(43, $mid, '')['id'];
 
         $result = $this->moderation()->handle_report($report_id, 'dismiss');
 
@@ -470,7 +738,7 @@ final class ModerationTest extends TestCase
         $roomB = $this->room('B');
         $this->makeAdmin($roomB, 43);
         $mid = $this->messages()->send($roomA, 'off topic')['id'];
-        $report_id = $this->moderation()->report($mid, '')['id'];
+        $report_id = $this->reportAs(44, $mid, '')['id'];
 
         $this->actAs(43, [3]); // admin of roomB only
         $result = $this->moderation()->handle_report($report_id, 'remove');
@@ -485,7 +753,7 @@ final class ModerationTest extends TestCase
         $room = $this->room();
         $this->makeAdmin($room, 42);
         $mid = $this->messages()->send($room, 'off topic')['id'];
-        $report_id = $this->moderation()->report($mid, '')['id'];
+        $report_id = $this->reportAs(43, $mid, '')['id'];
         $this->moderation()->handle_report($report_id, 'dismiss');
 
         $result = $this->moderation()->handle_report($report_id, 'remove');
@@ -506,7 +774,7 @@ final class ModerationTest extends TestCase
     {
         $room = $this->room();
         $mid = $this->messages()->send($room, 'x')['id'];
-        $report_id = $this->moderation()->report($mid, '')['id'];
+        $report_id = $this->reportAs(43, $mid, '')['id'];
 
         $result = $this->moderation()->handle_report($report_id, 'wat');
 
@@ -521,14 +789,28 @@ final class ModerationTest extends TestCase
         $this->makeAdmin($room, 42);
         $mid1 = $this->messages()->send($room, 'one')['id'];
         $mid2 = $this->messages()->send($room, 'two')['id'];
-        $r1 = $this->moderation()->report($mid1, '')['id'];
-        $r2 = $this->moderation()->report($mid2, '')['id'];
+        $r1 = $this->reportAs(43, $mid1, '')['id'];
+        $r2 = $this->reportAs(43, $mid2, '')['id'];
         $this->moderation()->handle_report($r1, 'dismiss');
 
         $open = $this->moderation()->open_reports();
 
         $this->assertSame([$r2], array_map('intval', array_column($open, 'chat_reports_id')));
         $this->assertSame($room, (int) $open[0]['conversation_id']);
+    }
+
+    public function testOpenReportsFiltersByConversationId(): void
+    {
+        $roomA = $this->room('A');
+        $roomB = $this->room('B');
+        $midA = $this->messages()->send($roomA, 'a')['id'];
+        $midB = $this->messages()->send($roomB, 'b')['id'];
+        $this->reportAs(43, $midA, '');
+        $rB = $this->reportAs(43, $midB, '')['id'];
+
+        $open = $this->moderation()->open_reports(['conversation_id' => $roomB]);
+
+        $this->assertSame([$rB], array_map('intval', array_column($open, 'chat_reports_id')));
     }
 
     // --- ajax_members_list ---------------------------------------------------------
@@ -568,7 +850,7 @@ final class ModerationTest extends TestCase
         $room = $this->room();
         $this->makeAdmin($room, 42);
         $mid = $this->messages()->send($room, 'off topic')['id'];
-        $report_id = $this->moderation()->report($mid, '')['id'];
+        $report_id = $this->reportAs(43, $mid, '')['id'];
 
         $out = $this->call('ajax_report_handle', ['report_id' => $report_id, 'action' => 'remove']);
 

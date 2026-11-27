@@ -135,6 +135,7 @@ final class ChatSchema
                 reported_by INTEGER NOT NULL,
                 reason TEXT NOT NULL DEFAULT \'\',
                 status TEXT NOT NULL DEFAULT \'open\',
+                snapshot TEXT NULL,
                 handled_by INTEGER NULL,
                 handled_at TEXT NULL,
                 created_at TEXT NOT NULL
