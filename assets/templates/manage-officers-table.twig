@@ -1,0 +1,37 @@
+{#
+  The Records officers fragment (Chat::officers_table), drawn on page load
+  and by every search, sort and page (ajax_officers_table). Autoescaped.
+#}
+<p class="chat-manage-count">{{ controls.count|raw }}</p>
+
+{% if rows is empty %}
+    <p class="chat-manage-empty">
+        {% if filtered %}No officer matches. Clear the search to see everyone.
+        {% else %}Nobody is a records officer yet.{% endif %}
+    </p>
+{% else %}
+{{ sortbar }}
+<table class="chat-manage-table">
+    <thead>
+    <tr>
+        {{ controls.th.name|raw }}
+        {{ controls.th.granted|raw }}
+        <th>Granted by</th>
+        <th><span class="chat-sr">Actions</span></th>
+    </tr>
+    </thead>
+    <tbody>
+    {% for r in rows %}
+        <tr>
+            <td data-label="Officer"><strong>{{ r.name }}</strong></td>
+            <td data-label="Granted">{{ r.granted }}</td>
+            <td data-label="Granted by">{{ r.granted_by }}</td>
+            <td class="chat-manage-row-actions">
+                <button type="button" class="chat-btn chat-btn--quiet chat-manage-officer-revoke" data-user-id="{{ r.user_id }}" data-name="{{ r.name }}">Revoke</button>
+            </td>
+        </tr>
+    {% endfor %}
+    </tbody>
+</table>
+{{ controls.pager|raw }}
+{% endif %}

@@ -7,6 +7,7 @@ use DateTimeImmutable;
 use DateTimeZone;
 use estuaries\Core;
 use estuaries\CoreNotifications;
+use estuaries\Export;
 use estuaries\Flood;
 use estuaries\Integrations;
 use estuaries\Modules;
@@ -49,6 +50,8 @@ class Chat extends Modules implements ModulesInterface
         'ajax_report', 'ajax_member_remove', 'ajax_mute', 'ajax_unmute',
         'ajax_report_handle', 'ajax_members_list',
         'ajax_rooms_table', 'ajax_room_save', 'ajax_settings_save', 'ajax_reports_table', 'ajax_mutes_table',
+        'submit_records_export', 'ajax_records_conversations', 'ajax_records_officer',
+        'ajax_log_table', 'ajax_officers_table',
     ];
 
     /** Poll interval (core_settings chat_poll_seconds), seconds. */
@@ -205,6 +208,74 @@ class Chat extends Modules implements ModulesInterface
         }
         echo $response['body'];
         exit;
+    }
+
+    /**
+     * /chat/m~/export?c={id}&kind=room|personal&from=&to=&format=csv|pdf:
+     * a room export (its moderators) or a personal one (anyone who can read
+     * the conversation), downloaded — the chat page's ⋯ menu, Export….
+     * A GET page address, not a posted handler (a file download cannot ride
+     * a JSON fetch), so it is NOT in REQUEST_METHODS: PostRouter never
+     * reaches it. Exports decides (readability first, then the role), writes
+     * the log row, then builds the file; the only thing this writes is that
+     * audit row. A refusal draws one plain line and a way back.
+     */
+    public function rout_export($get = [], $post = [])
+    {
+        if ($this->access()->me() < 1) {
+            return $this->login_prompt('Sign in to use chat.');
+        }
+
+        $arg  = static fn(string $key): string => trim((string) ($get[$key] ?? $_GET[$key] ?? ''));
+        $id   = max(0, (int) $arg('c'));
+        $from = $arg('from') !== '' ? $arg('from') : null;
+        $to   = $arg('to') !== '' ? $arg('to') : null;
+        $fmt  = $arg('format') !== '' ? $arg('format') : 'csv';
+
+        $result = match ($arg('kind')) {
+            'room'     => $this->exports()->room($id, $from, $to, $fmt),
+            'personal' => $this->exports()->personal($id, $from, $to, $fmt),
+            default    => ['ok' => false, 'message' => Access::NOT_THERE],
+        };
+        if (!$result['ok']) {
+            return $this->export_refused((string) $result['message']);
+        }
+
+        Export::send($result['bytes'], $result['filename'], $result['mime']);
+    }
+
+    /**
+     * The Records export form's submit (m~/manage/records): a plain POST
+     * with its CSRF token, not AJAX, so the answer can be the file. A
+     * Records Officer only — never implied by roles 1 or 2 (Exports::records()
+     * decides, and requires a reason). A refusal queues the reason as the
+     * page's message and returns, and the Records screen draws again under
+     * it; a download sends the file and exits.
+     */
+    public function submit_records_export($get = [], $post = [])
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        $from   = trim((string) ($post['from'] ?? ''));
+        $to     = trim((string) ($post['to'] ?? ''));
+        $result = $this->exports()->records(
+            max(0, (int) ($post['conversation_id'] ?? 0)),
+            $from !== '' ? $from : null,
+            $to !== '' ? $to : null,
+            (string) ($post['format'] ?? 'csv'),
+            (string) ($post['reason'] ?? ''),
+            (string) ($post['notify'] ?? '') === '1'
+        );
+        if (!$result['ok']) {
+            $this->response_status = 400;
+            $this->core->set_message_error(htmlspecialchars((string) $result['message'], ENT_QUOTES, 'UTF-8'));
+
+            return false;
+        }
+
+        Export::send($result['bytes'], $result['filename'], $result['mime']);
     }
 
     /* ------------------------------------------------------------- reads */
@@ -1013,6 +1084,44 @@ class Chat extends Modules implements ModulesInterface
         return $this->manage_mutes_screen((array) $get);
     }
 
+    /** /chat/m~/manage/records: the Records export form, for a Records Officer. */
+    public function rout_manage_records($get = [], $post = [])
+    {
+        return $this->manage_records_screen((array) $get);
+    }
+
+    /** /chat/m~/manage/log: every export, for a Super User. */
+    public function rout_manage_log($get = [], $post = [])
+    {
+        return $this->manage_log_screen((array) $get);
+    }
+
+    /** /chat/m~/manage/officers: who is a Records Officer, granted and revoked by a Super User. */
+    public function rout_manage_officers($get = [], $post = [])
+    {
+        return $this->manage_officers_screen((array) $get);
+    }
+
+    public function ajax_log_table($get = [], $post = [])
+    {
+        return $this->manage_fragment('log', (array) $post);
+    }
+
+    public function ajax_officers_table($get = [], $post = [])
+    {
+        return $this->manage_fragment('officers', (array) $post);
+    }
+
+    public function ajax_records_conversations($get = [], $post = [])
+    {
+        return $this->manage_records_conversations((array) $post);
+    }
+
+    public function ajax_records_officer($get = [], $post = [])
+    {
+        return $this->manage_records_officer((array) $post);
+    }
+
     public function ajax_rooms_table($get = [], $post = [])
     {
         return $this->manage_fragment('rooms', (array) $post);
@@ -1149,6 +1258,7 @@ class Chat extends Modules implements ModulesInterface
                 'index'        => $index,
                 'conversation' => (string) ($this->links['c'] ?? rtrim($index, '/') . '/m~/c'),
                 'file'         => (string) ($this->links['file'] ?? rtrim($index, '/') . '/m~/file'),
+                'export'       => (string) ($this->links['export'] ?? rtrim($index, '/') . '/m~/export'),
                 'post'         => '/',
             ],
         ];
@@ -1467,6 +1577,17 @@ class Chat extends Modules implements ModulesInterface
             $this->messages(),
             $this->flood(),
             $this->sealer()
+        ));
+    }
+
+    private function exports(): Exports
+    {
+        return $this->part('exports', fn() => new Exports(
+            $this->core,
+            $this->access(),
+            $this->sealer(),
+            $this->bells(),
+            (string) ($this->links['index'] ?? '/chat')
         ));
     }
 

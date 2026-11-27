@@ -1,0 +1,44 @@
+{#
+  The Export log fragment (Chat::log_table), drawn on page load and by
+  every search, sort and page (ajax_log_table). Autoescaped: a reason is
+  what an officer typed and prints as text.
+#}
+<p class="chat-manage-count">{{ controls.count|raw }}</p>
+
+{% if rows is empty %}
+    <p class="chat-manage-empty">
+        {% if filtered %}No export matches. Clear the search to see them all.
+        {% else %}Nobody has exported anything yet.{% endif %}
+    </p>
+{% else %}
+{{ sortbar }}
+<table class="chat-manage-table">
+    <thead>
+    <tr>
+        {{ controls.th.when|raw }}
+        {{ controls.th.actor|raw }}
+        {{ controls.th.kind|raw }}
+        <th>Conversation</th>
+        <th>Dates</th>
+        <th>Format</th>
+        <th>Reason</th>
+        <th>Told participants</th>
+    </tr>
+    </thead>
+    <tbody>
+    {% for r in rows %}
+        <tr>
+            <td data-label="When">{{ r.when }}</td>
+            <td data-label="By">{{ r.actor }}</td>
+            <td data-label="Kind">{{ r.kind }}</td>
+            <td data-label="Conversation">{{ r.conversation }}</td>
+            <td data-label="Dates">{{ r.dates }}</td>
+            <td data-label="Format">{{ r.format }}</td>
+            <td data-label="Reason">{{ r.reason ?: '—' }}</td>
+            <td data-label="Told participants">{% if not r.records %}—{% elseif r.notified %}Yes{% else %}No{% endif %}</td>
+        </tr>
+    {% endfor %}
+    </tbody>
+</table>
+{{ controls.pager|raw }}
+{% endif %}

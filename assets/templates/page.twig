@@ -75,6 +75,9 @@
                         <i class="fa-solid fa-bell-slash" aria-hidden="true"></i> <span>Mute</span>
                     </button></li>
                     <li role="none"><button type="button" role="menuitem" data-menu="members" hidden>Members</button></li>
+                    <li role="none"><button type="button" role="menuitem" data-menu="export">
+                        <i class="fa-solid fa-file-export" aria-hidden="true"></i> Export…
+                    </button></li>
                     <li role="none"><button type="button" role="menuitem" data-menu="leave">Leave</button></li>
                 </ul>
             </div>
@@ -167,6 +170,30 @@
                 <button type="button" class="chat-btn chat-btn--quiet chat-blocked-close">Close</button>
             </div>
         </div>
+    </div>
+
+    {# a download link built by chat.js (rout_export, a GET): no token, which would land in the URL #}
+    <div class="chat-export-dialog" role="dialog" aria-modal="true" aria-labelledby="chat-export-title" hidden>
+        <form class="chat-dialog-box chat-export-form" method="get" action="">
+            <h2 id="chat-export-title" class="chat-dialog-title">Export this conversation</h2>
+            <p class="chat-export-help"></p>
+            <div class="chat-export-dates">
+                <label class="chat-dialog-label">From <span class="chat-export-optional">optional</span>
+                    <input type="date" name="from" class="chat-export-from"></label>
+                <label class="chat-dialog-label">To <span class="chat-export-optional">optional</span>
+                    <input type="date" name="to" class="chat-export-to"></label>
+            </div>
+            <fieldset class="chat-export-format">
+                <legend class="chat-dialog-label">Format</legend>
+                <label><input type="radio" name="format" value="csv" checked> CSV</label>
+                <label><input type="radio" name="format" value="pdf"> PDF</label>
+            </fieldset>
+            <p class="chat-dialog-note" role="status"></p>
+            <div class="chat-dialog-actions">
+                <button type="button" class="chat-btn chat-btn--quiet chat-export-cancel">Cancel</button>
+                <button type="submit" class="chat-btn chat-export-go"><i class="fa-solid fa-file-export" aria-hidden="true"></i> Download</button>
+            </div>
+        </form>
     </div>
 
     <div class="chat-members-dialog" role="dialog" aria-modal="true" aria-labelledby="chat-members-title" hidden>

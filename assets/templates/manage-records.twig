@@ -1,0 +1,61 @@
+{#
+  Records export (Chat::rout_manage_records), for a Records Officer. A plain
+  POST (submit_records_export) whose answer is the file, so it carries its
+  CSRF token and names its class and method itself. manage.js fills the
+  conversation picker from ajax_records_conversations and stops a submit
+  with nothing picked. Autoescaped; tabs is built in PHP.
+#}
+<div class="chat-manage" data-chat-manage>
+    {{ tabs }}
+
+    <div class="chat-manage-head">
+        <h1 class="chat-manage-title">Records export</h1>
+    </div>
+    <p class="chat-manage-help">Export any conversation, direct messages included, for a records request. Every records export is logged with your reason{% if log_link %} (<a href="{{ log_link }}">see the log</a>){% endif %}.</p>
+
+    <form class="chat-manage-form chat-records-form" method="post" action="{{ records_link }}">
+        {{ csrf_field }}
+        <input type="hidden" name="useclass" value="Chat">
+        <input type="hidden" name="usemethod" value="submit_records_export">
+        <input type="hidden" name="conversation_id" value="" class="chat-records-id">
+
+        <div class="chat-manage-field">
+            <label for="chat-records-q">Conversation</label>
+            <input type="text" id="chat-records-q" class="chat-records-q" autocomplete="off" placeholder="Type a room name or a person's name" role="combobox" aria-expanded="false" aria-controls="chat-records-matches" aria-autocomplete="list">
+            <ul id="chat-records-matches" class="chat-records-matches" role="listbox" hidden></ul>
+            <p class="chat-manage-help chat-records-picked" role="status" aria-live="polite">Nothing picked yet.</p>
+        </div>
+
+        <div class="chat-manage-row">
+            <div class="chat-manage-field">
+                <label for="chat-records-from">From <span class="chat-manage-optional">optional</span></label>
+                <input type="date" id="chat-records-from" name="from">
+            </div>
+            <div class="chat-manage-field">
+                <label for="chat-records-to">To <span class="chat-manage-optional">optional</span></label>
+                <input type="date" id="chat-records-to" name="to">
+            </div>
+        </div>
+        <p class="chat-manage-help">Leave both blank for every message. Both days are included.</p>
+
+        <fieldset class="chat-manage-field">
+            <legend>Format</legend>
+            <label class="chat-manage-radio"><input type="radio" name="format" value="csv" checked> CSV, for a spreadsheet</label>
+            <label class="chat-manage-radio"><input type="radio" name="format" value="pdf"> PDF, to read or print (up to {{ pdf_max|number_format }} messages)</label>
+        </fieldset>
+
+        <div class="chat-manage-field">
+            <label for="chat-records-reason">Reason</label>
+            <textarea id="chat-records-reason" name="reason" rows="3" maxlength="{{ reason_max }}" required></textarea>
+            <p class="chat-manage-help">Required. Kept in the log with the export.</p>
+        </div>
+
+        <label class="chat-manage-check"><input type="checkbox" name="notify" value="1" checked> Tell participants</label>
+        <p class="chat-manage-help">Each person who took part gets a notice that a copy was exported by the records officer.</p>
+
+        <p class="chat-manage-error" role="alert" hidden></p>
+        <div class="chat-manage-actions">
+            <button type="submit" class="chat-btn"><i class="fa-solid fa-file-export" aria-hidden="true"></i> Export</button>
+        </div>
+    </form>
+</div>

@@ -69,7 +69,7 @@ final class RequestSurfaceTest extends TestCase
 
     public function testNoPageOrHelperIsReachable(): void
     {
-        foreach (['process', 'rout_index', 'rout_c', 'cron_retention', 'add', 'edit', 'delete', 'form_prep', 'view'] as $method) {
+        foreach (['process', 'rout_index', 'rout_c', 'rout_export', 'cron_retention', 'add', 'edit', 'delete', 'form_prep', 'view'] as $method) {
             $this->assertNotContains($method, Chat::REQUEST_METHODS, $method);
         }
     }
@@ -104,14 +104,15 @@ final class RequestSurfaceTest extends TestCase
         // or a Concerns trait: SourceOf reads both)
         $source = SourceOf::class_text(Chat::class);
         preg_match_all("/new (?:\\\\estuaries\\\\)?ListView\\(\\s*__CLASS__,\\s*'(\\w+)'/", $source, $lists);
-        $this->assertCount(3, $lists[1], 'the three manage lists');
+        $this->assertCount(5, $lists[1], 'the five manage lists');
         $named = array_merge($named, $lists[1]);
 
         $named = array_values(array_unique($named));
         sort($named);
         // 'widget' is the Dashboard's own batch call; no script posts it.
         // 'rout_file' and 'rout_gif_preview' are page addresses (an <img src>, a download link), never posted.
-        $declared = array_values(array_diff(Chat::REQUEST_METHODS, ['widget', 'rout_file', 'rout_gif_preview']));
+        // 'submit_records_export' is posted by the Records export form itself (its answer is the file).
+        $declared = array_values(array_diff(Chat::REQUEST_METHODS, ['widget', 'rout_file', 'rout_gif_preview', 'submit_records_export']));
         sort($declared);
 
         $this->assertSame($declared, $named);

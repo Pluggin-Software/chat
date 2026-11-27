@@ -9,13 +9,15 @@ use estuaries\ListView;
 use estuaries\Search;
 use estuaries\Templater;
 use estuaries_modules\Chat\Access;
+use estuaries_modules\Chat\Exports;
 use estuaries_modules\Chat\Manage;
 use estuaries_modules\Chat\Moderation;
 use estuaries_modules\Chat\Presenter;
 
 /**
- * Chat: the manage screens (m~/manage/rooms, settings, reports, mutes),
- * their list fragments and their saves.
+ * Chat: the manage screens (m~/manage/rooms, settings, reports, mutes,
+ * and the records screens: records, log, officers), their list fragments
+ * and their saves.
  *
  * Part of the Chat class, split out of Chat.php by topic; it runs as Chat,
  * with all of its properties, constants and collaborators. The request
@@ -229,8 +231,125 @@ trait ManageScreens
     }
 
     /**
-     * One list fragment ($screen: rooms, reports, mutes), for search, sort
-     * and paging. Gates itself: PostRouter reaches the ajax_ wrapper by name.
+     * /chat/m~/manage/records: the Records export, for a Records Officer
+     * only — a Super User who is not one is refused like anyone else. Pick
+     * any conversation (ajax_records_conversations searches room names and
+     * members' names), the dates, CSV or PDF, a reason, and "Tell
+     * participants" (ticked). The form is a plain POST to
+     * submit_records_export, which answers with the file.
+     */
+    private function manage_records_screen(array $get): string
+    {
+        if (!$this->may_manage('records')) {
+            return $this->manage_denied();
+        }
+
+        return $this->manage_render('manage-records', 'records', [
+            'records_link' => $this->manage_link('records'),
+            'reason_max'   => Exports::REASON_MAX,
+            'pdf_max'      => Exports::PDF_MAX,
+            'log_link'     => $this->access()->is_super_user() ? $this->manage_link('log') : '',
+        ]);
+    }
+
+    /**
+     * Records Officers only: up to Exports::FIND_LIMIT conversations
+     * matching q, any kind, DMs included, each {id, kind, label}.
+     */
+    private function manage_records_conversations(array $post): string
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+        if (!$this->may_manage('records')) {
+            return $this->json_error(Exports::NOT_OFFICER, 403);
+        }
+
+        return $this->json([
+            'ok'            => true,
+            'conversations' => $this->exports()->find_conversations((string) ($post['q'] ?? '')),
+        ]);
+    }
+
+    /** /chat/m~/manage/log: every export ever made, for a Super User. Insert only: nothing here changes it. */
+    private function manage_log_screen(array $get): string
+    {
+        if (!$this->may_manage('log')) {
+            return $this->manage_denied();
+        }
+
+        $list = $this->log_list();
+
+        return $this->manage_render('manage-log', 'log', [
+            'officers_link' => $this->manage_link('officers'),
+            'search_box'    => $list->search_box(ListView::query($get), 'Search the log'),
+            'list_target'   => $list->target(),
+            'list_html'     => $this->log_table($get),
+        ]);
+    }
+
+    /** /chat/m~/manage/officers: the Records Officers, for a Super User to grant and revoke. */
+    private function manage_officers_screen(array $get): string
+    {
+        if (!$this->may_manage('officers')) {
+            return $this->manage_denied();
+        }
+
+        $list = $this->officers_list();
+
+        return $this->manage_render('manage-officers', 'officers', [
+            'picker'      => $this->forms()->type_ahead_select(
+                'Person', 'user_id', $this->exports()->officer_candidates(), [], 'chat-officer-user', true, 'Pick a person'
+            ),
+            'log_link'    => $this->manage_link('log'),
+            'search_box'  => $list->search_box(ListView::query($get), 'Search officers'),
+            'list_target' => $list->target(),
+            'list_html'   => $this->officers_table($get),
+        ]);
+    }
+
+    /** A Super User grants (decision=grant) or revokes (decision=revoke) user_id's Records Officer row. */
+    private function manage_records_officer(array $post): string
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+        if (!$this->may_manage('officers')) {
+            return $this->json_error(Exports::NOT_SUPER, 403);
+        }
+
+        $user_id = max(0, (int) ($post['user_id'] ?? 0));
+        $result  = match ((string) ($post['decision'] ?? '')) {
+            'grant'  => $this->exports()->grant_officer($user_id),
+            'revoke' => $this->exports()->revoke_officer($user_id),
+            default  => ['ok' => false, 'message' => 'Pick grant or revoke.'],
+        };
+        if (!$result['ok']) {
+            return $this->json_error((string) $result['message'], 400);
+        }
+
+        return $this->json(['ok' => true, 'redirect' => $this->manage_link('officers')]);
+    }
+
+    /** rout_export's refusal: one plain line, a 400 or 403, and the way back. */
+    private function export_refused(string $message): string
+    {
+        $status = $message === Access::NOT_THERE ? 403 : 400;
+        $this->response_status = $status;
+        if (!headers_sent()) {
+            http_response_code($status);
+        }
+        $e = static fn(string $v): string => htmlspecialchars($v, ENT_QUOTES, 'UTF-8');
+
+        return '<div class="chat-manage"><p class="chat-manage-denied">' . $e($message) . '</p>'
+            . '<p><a class="chat-btn" href="' . $e((string) ($this->links['index'] ?? '/chat')) . '">'
+            . '<i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Back to chat</a></p></div>';
+    }
+
+    /**
+     * One list fragment ($screen: rooms, reports, mutes, log, officers), for
+     * search, sort and paging. Gates itself: PostRouter reaches the ajax_
+     * wrapper by name.
      */
     private function manage_fragment(string $screen, array $post): string
     {
@@ -244,7 +363,9 @@ trait ManageScreens
         return match ($screen) {
             'rooms'   => $this->rooms_table($post),
             'reports' => $this->reports_table($post),
-            'mutes'   => $this->mutes_table($post),
+            'mutes'    => $this->mutes_table($post),
+            'log'      => $this->log_table($post),
+            'officers' => $this->officers_table($post),
         };
     }
 
@@ -254,7 +375,9 @@ trait ManageScreens
      * rooms → anyone who may create rooms (a Room Creator then sees only
      * the rooms they run); settings, mutes → a chat admin; reports → a chat
      * admin, or someone who runs a room or group (who then sees only those
-     * conversations' reports, never the site's).
+     * conversations' reports, never the site's); records → a Records
+     * Officer and nobody else (no role implies it, Super User included);
+     * log, officers → a Super User.
      */
     private function may_manage(string $screen): bool
     {
@@ -267,6 +390,8 @@ trait ManageScreens
             'rooms'             => $a->may_create_rooms(),
             'settings', 'mutes' => $a->is_chat_admin(),
             'reports'           => $a->is_chat_admin() || $this->manage()->administered_ids() !== [],
+            'records'           => $this->exports()->is_officer($a->me()),
+            'log', 'officers'   => $a->is_super_user(),
             default             => false,
         };
     }
@@ -315,7 +440,11 @@ trait ManageScreens
         ]);
     }
 
-    /** The tab row, built here once for all four templates ({% include %} does not work). */
+    /**
+     * The tab row, built here once for every template ({% include %} does
+     * not work). Officers has no tab of its own: the Log and Settings
+     * screens link a Super User to it.
+     */
     private function manage_tabs(string $current): \Twig\Markup
     {
         $tabs = [
@@ -323,6 +452,8 @@ trait ManageScreens
             'settings' => ['Settings', 'fa-gear'],
             'reports'  => ['Reports', 'fa-flag'],
             'mutes'    => ['Mutes', 'fa-bell-slash'],
+            'records'  => ['Records', 'fa-file-export'],
+            'log'      => ['Log', 'fa-list'],
         ];
         $e = static fn(string $v): string => htmlspecialchars($v, ENT_QUOTES, 'UTF-8');
 
@@ -451,6 +582,84 @@ trait ManageScreens
             'rows'     => $window['rows'],
             'controls' => $list->controls($window['state']),
             'sortbar'  => $this->sortbar($list, $window['state'], Manage::REPORT_COLUMNS),
+            'filtered' => Search::has_terms($window['state']['q']),
+        ]);
+    }
+
+    private function log_list(): ListView
+    {
+        return new ListView(
+            __CLASS__, 'ajax_log_table', 'chat-manage-log-list',
+            Exports::LOG_COLUMNS,
+            'when', 'desc', 50, 'log'
+        );
+    }
+
+    private function log_table(array $src): string
+    {
+        $list   = $this->log_list();
+        $result = $this->exports()->log($list, $src);
+        $zone   = $this->site_zone();
+
+        $rows = [];
+        foreach ($result['rows'] as $r) {
+            $rows[] = [
+                'when'         => $this->display_time((string) $r['created_at'], $zone, 'M j, Y g:i a'),
+                'actor'        => (string) $r['actor_name'],
+                'kind'         => (string) $r['kind_label'],
+                'conversation' => (string) $r['conversation'],
+                'dates'        => (string) $r['dates'],
+                'format'       => strtoupper((string) $r['format']),
+                'reason'       => (string) $r['reason'],
+                'notified'     => (int) $r['notified'] === 1,
+                'records'      => (string) $r['kind'] === 'records',
+            ];
+        }
+
+        return Templater::fill_template($this->module_path . '/assets/templates/manage-log-table.twig', null, [
+            'rows'     => $rows,
+            'controls' => $list->controls($result['state']),
+            'sortbar'  => $this->sortbar($list, $result['state'], Exports::LOG_COLUMNS),
+            'filtered' => Search::has_terms($result['state']['q']),
+        ]);
+    }
+
+    /** The officers list's columns: key => header label. */
+    private const OFFICER_COLUMNS = ['name' => 'Officer', 'granted' => 'Granted'];
+
+    private function officers_list(): ListView
+    {
+        return new ListView(
+            __CLASS__, 'ajax_officers_table', 'chat-manage-officers-list',
+            self::OFFICER_COLUMNS,
+            'name', 'asc', 50, 'officers'
+        );
+    }
+
+    /** In memory (ListView::window()): a site has a handful of officers. */
+    private function officers_table(array $src): string
+    {
+        $zone = $this->site_zone();
+        $rows = [];
+        foreach ($this->exports()->officers() as $o) {
+            $rows[] = $o + ['granted' => $this->display_time($o['granted_at'], $zone, 'M j, Y')];
+        }
+
+        $list   = $this->officers_list();
+        $window = $list->window(
+            $rows, $src,
+            static fn(array $r): array => [$r['name'], $r['granted_by']],
+            [
+                'name'    => static fn(array $r): string => mb_strtolower($r['name']),
+                'granted' => static fn(array $r): string => $r['granted_at'],
+            ],
+            'user_id'
+        );
+
+        return Templater::fill_template($this->module_path . '/assets/templates/manage-officers-table.twig', null, [
+            'rows'     => $window['rows'],
+            'controls' => $list->controls($window['state']),
+            'sortbar'  => $this->sortbar($list, $window['state'], self::OFFICER_COLUMNS),
             'filtered' => Search::has_terms($window['state']['q']),
         ]);
     }

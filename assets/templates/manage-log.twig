@@ -1,0 +1,19 @@
+{#
+  Export log (Chat::rout_manage_log), for a Super User: every room,
+  personal and records export. Read only: nothing edits or deletes a row.
+  Autoescaped; tabs, search_box and list_html are built in PHP.
+#}
+<div class="chat-manage" data-chat-manage>
+    {{ tabs }}
+
+    <div class="chat-manage-head">
+        <h1 class="chat-manage-title">Export log</h1>
+        <a class="chat-btn chat-btn--quiet" href="{{ officers_link }}">Records officers</a>
+    </div>
+    <p class="chat-manage-help">Every export anyone has made, newest first. Rows can't be changed or removed.</p>
+
+    <div class="es_list">
+        {{ search_box|raw }}
+        <div id="{{ list_target }}">{{ list_html|raw }}</div>
+    </div>
+</div>

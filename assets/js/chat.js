@@ -126,6 +126,12 @@
         membersList: root.querySelector('.chat-members-list'),
         membersEmpty: root.querySelector('.chat-members-empty'),
         membersClose: root.querySelector('.chat-members-close'),
+        exportDialog: root.querySelector('.chat-export-dialog'),
+        exportForm: root.querySelector('.chat-export-form'),
+        exportTitle: root.querySelector('#chat-export-title'),
+        exportHelp: root.querySelector('.chat-export-help'),
+        exportNote: root.querySelector('.chat-export-form .chat-dialog-note'),
+        exportCancel: root.querySelector('.chat-export-cancel'),
         searchQ: root.querySelector('.chat-search-q'),
         listSections: root.querySelector('[data-list-sections]'),
         searchResults: root.querySelector('[data-search-results]'),
@@ -2651,6 +2657,67 @@
                 });
         } else if (item.getAttribute('data-menu') === 'members') {
             openMembersDialog(cid);
+        } else if (item.getAttribute('data-menu') === 'export') {
+            openExportDialog(cid);
+        }
+    });
+
+    /* ------------------------------------------------- export dialog -- */
+
+    /**
+     * Export…: a room's moderators export the room, everyone else a copy of
+     * a conversation they can read (rout_export decides either way). The
+     * file is a GET download (boot.links.export), so the page stays put
+     * while the browser saves it.
+     */
+    function openExportDialog(cid) {
+        var c = state.conv || {};
+        var kind = c.kind === 'room' && c.can_moderate ? 'room' : 'personal';
+        el.exportDialog.setAttribute('data-conversation', String(cid));
+        el.exportDialog.setAttribute('data-kind', kind);
+        el.exportTitle.textContent = kind === 'room' ? 'Export this room' : 'Export this conversation';
+        el.exportHelp.textContent = kind === 'room'
+            ? 'Every message in the room, threads included. The export is logged.'
+            : 'A copy for your own records, threads included. The export is logged.';
+        el.exportNote.textContent = '';
+        el.exportDialog.hidden = false;
+        el.exportForm.querySelector('.chat-export-from').focus();
+    }
+
+    function closeExportDialog() {
+        el.exportDialog.hidden = true;
+    }
+
+    el.exportForm.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var from = el.exportForm.querySelector('.chat-export-from').value;
+        var to = el.exportForm.querySelector('.chat-export-to').value;
+        if (from && to && from > to) {
+            el.exportNote.textContent = 'The start date is after the end date.';
+            return;
+        }
+        var format = el.exportForm.querySelector('input[name="format"]:checked');
+        var params = new URLSearchParams();
+        params.append('c', el.exportDialog.getAttribute('data-conversation') || '0');
+        params.append('kind', el.exportDialog.getAttribute('data-kind') || 'personal');
+        params.append('from', from);
+        params.append('to', to);
+        params.append('format', format ? format.value : 'csv');
+        closeExportDialog();
+        window.location.href = boot.links.export + '?' + params.toString();
+    });
+
+    el.exportCancel.addEventListener('click', closeExportDialog);
+
+    el.exportDialog.addEventListener('click', function (e) {
+        if (e.target === el.exportDialog) {
+            closeExportDialog();
+        }
+    });
+
+    el.exportDialog.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') {
+            closeExportDialog();
         }
     });
 

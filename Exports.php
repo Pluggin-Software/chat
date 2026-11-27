@@ -820,15 +820,17 @@ final class Exports
             $params
         ) ?: [];
 
-        $convs = [];
-        foreach (array_unique(array_map('intval', array_column($rows, 'conversation_id'))) as $cid) {
-            // a deleted conversation still has a row (deleted = 1): name it all the same
-            $row = $this->core->db->select('SELECT * FROM chat_conversations WHERE chat_conversations_id = :id', ['id' => $cid], true);
-            if (is_array($row) && $row !== []) {
-                $convs[] = $row;
-            }
+        // one query for the page's conversations; a deleted one still has
+        // its row (deleted = 1), so it is named all the same
+        $labels = [];
+        $cids   = array_values(array_unique(array_map('intval', array_column($rows, 'conversation_id'))));
+        if ($cids !== []) {
+            [$in, $bind] = self::in_list($cids, 'c');
+            $labels = $this->labels($this->core->db->select(
+                'SELECT * FROM chat_conversations WHERE chat_conversations_id IN (' . $in . ')',
+                $bind
+            ) ?: []);
         }
-        $labels = $this->labels($convs);
 
         $out = [];
         foreach ($rows as $row) {
