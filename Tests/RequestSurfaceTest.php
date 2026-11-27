@@ -13,6 +13,7 @@ use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 use ReflectionMethod;
 use Tests\Support\Paths;
+use Tests\Support\SourceOf;
 
 /**
  * What a request can reach on Chat. PostRouter answers only the names in
@@ -99,9 +100,10 @@ final class RequestSurfaceTest extends TestCase
         }
 
         // a list fragment is posted by core's ListView controls (its
-        // data-usemethod), named where Chat builds the list
-        $source = (string) file_get_contents(Paths::module('Chat') . '/Chat.php');
-        preg_match_all("/new \\\\estuaries\\\\ListView\\(\\s*__CLASS__,\\s*'(\\w+)'/", $source, $lists);
+        // data-usemethod), named where Chat builds the list (its own file
+        // or a Concerns trait: SourceOf reads both)
+        $source = SourceOf::class_text(Chat::class);
+        preg_match_all("/new (?:\\\\estuaries\\\\)?ListView\\(\\s*__CLASS__,\\s*'(\\w+)'/", $source, $lists);
         $this->assertCount(3, $lists[1], 'the three manage lists');
         $named = array_merge($named, $lists[1]);
 

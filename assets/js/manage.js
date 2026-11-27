@@ -4,7 +4,7 @@
  * pages only. The lists' search, sort and paging are core's (ListView,
  * .es_livesearch); this file only posts the screens' writes:
  *
- *   ajax_room_save      the room form             → go to the Rooms list
+ *   ajax_room_save      the room form             → a new room opens; an edit goes to the Rooms list
  *   ajax_settings_save  the Settings form         → reload it, "Settings saved."
  *   ajax_report_handle  Remove message / Dismiss  → reload
  *   ajax_mute           the Mute someone form     → reload
@@ -62,8 +62,11 @@
         return pairs;
     }
 
+    /** A form's own error box, or (scope null: a list row's action) the page's. */
     function showError(scope, text) {
-        var box = (scope && scope.querySelector('.chat-manage-error')) || root.querySelector('.chat-manage-error');
+        var box = scope
+            ? scope.querySelector('.chat-manage-error')
+            : root.querySelector('.chat-manage-page-error');
         if (!box) {
             window.alert(text);
             return;

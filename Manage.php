@@ -23,6 +23,11 @@ use estuaries\Settings;
  */
 final class Manage
 {
+    /** Each list's sortable columns: key => header label (ListView's, and the phone Sort by row's). */
+    public const ROOM_COLUMNS   = ['name' => 'Room', 'status' => 'Status', 'created' => 'Created'];
+    public const REPORT_COLUMNS = ['when' => 'When', 'conversation' => 'Conversation', 'from' => 'From', 'reporter' => 'Reported by'];
+    public const MUTE_COLUMNS   = ['name' => 'Person', 'until' => 'Until', 'created' => 'Muted on'];
+
     /** Rooms list: sort key => the SQL it orders by. */
     public const ROOM_SORT = [
         'name'    => ['c.name'],
@@ -56,6 +61,9 @@ final class Manage
 
     private Core $core;
     private Access $access;
+
+    /** administered_ids(), per signed-in user id. */
+    private array $administered = [];
 
     /** Settings::set(), or a test's stand-in (SQLite has no ON DUPLICATE KEY UPDATE). */
     private \Closure $set;
@@ -131,18 +139,31 @@ final class Manage
         return ['ok' => true, 'values' => $values];
     }
 
-    /** Saves validated values (validate_settings()'s). Not named save_: no request reaches this class, and the core sweep reads that prefix as a handler, every one or the first failure. */
+    /**
+     * Saves validated values (validate_settings()'s): every one, or none.
+     * Settings::set() writes through the same connection ($core->db), so
+     * one transaction holds them all, and a failed write rolls back the
+     * ones before it. Not named save_: no request reaches this class, and
+     * core's dispatch sweep reads that prefix as a handler.
+     */
     public function write_settings(array $values): bool
     {
         $me = $this->access->me();
+        $db = $this->core->db;
+
+        $db->begin_transaction();
         foreach ($values as $key => $value) {
             if (!array_key_exists($key, self::SETTING_DEFAULTS)) {
                 continue;
             }
             if (!($this->set)($this->core, $key, $value, $me > 0 ? $me : null)) {
+                $db->roll_back();
+                Settings::forget();
+
                 return false;
             }
         }
+        $db->commit();
 
         return true;
     }
@@ -246,6 +267,14 @@ final class Manage
         if ($me < 1) {
             return [];
         }
+
+        // asked by every tab and gate on a screen: once per person per request
+        return $this->administered[$me] ??= $this->find_administered_ids($me);
+    }
+
+    /** @return list<int> */
+    private function find_administered_ids(int $me): array
+    {
 
         $rows = $this->core->db->select(
             "SELECT c.chat_conversations_id AS id

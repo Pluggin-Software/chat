@@ -252,7 +252,8 @@ final class ManageTest extends TestCase
         $this->assertSame('Boats', $row['name']);
         $this->assertSame('10,11', $row['read_roles']);
         $this->assertSame('11', $row['post_roles']);
-        $this->assertStringContainsString('/chat/m~/manage/rooms', $out['redirect']);
+        // a new room opens, ready for its first message
+        $this->assertSame('/chat/m~/c/' . $out['conversation_id'], $out['redirect']);
     }
 
     public function testSavingARoomUpdatesAndArchivesIt(): void
@@ -267,6 +268,7 @@ final class ManageTest extends TestCase
         $this->assertTrue($out['ok']);
         $row = $this->db->select('SELECT * FROM chat_conversations WHERE chat_conversations_id = :id', ['id' => $room], true);
         $this->assertSame('Ships', $row['name']);
+        $this->assertSame('/chat/m~/manage/rooms?saved=1', $out['redirect']);
         $this->assertSame('', $row['read_roles']);
         $this->assertNotNull($row['archived_at']);
     }
@@ -512,6 +514,75 @@ final class ManageTest extends TestCase
         $this->assertStringContainsString('chat-manage-mute-form', $page);
         $this->assertStringContainsString('Franklin, Ben', $page);
         $this->assertStringContainsString("name='" . Csrf::FIELD . "'", $page);
+    }
+
+    public function testASettingThatFailsToWriteRollsBackTheOthers(): void
+    {
+        $this->actAs(42, [3, self::ADMIN]);
+        $parts = (new \ReflectionProperty(Chat::class, 'parts'))->getValue($this->chat);
+        $real  = $parts['settings_set'];
+        $parts['settings_set'] = static fn($core, string $key, ?string $value, ?int $user_id): bool
+            => $key === 'chat_max_upload_mb' ? false : $real($core, $key, $value, $user_id);
+        (new \ReflectionProperty(Chat::class, 'parts'))->setValue($this->chat, $parts);
+
+        $out = $this->call('ajax_settings_save', ['chat_dm_rule' => 'anyone', 'chat_poll_seconds' => '9'] + self::validSettings());
+
+        $this->assertFalse($out['ok']);
+        Settings::forget();
+        // chat_dm_rule and chat_poll_seconds were written before the failure, and rolled back
+        $this->assertSame(0, (int) $this->db->select('SELECT COUNT(*) AS n FROM core_settings', [], true)['n']);
+    }
+
+    public function testWhoRunsWhatIsAskedOncePerPerson(): void
+    {
+        $room = $this->room('Mine');
+        $this->adminOf($room, 42);
+        $this->actAs(42, [3]);
+        $manage = new Manage($this->core, $this->access());
+
+        $this->assertSame([$room], $manage->administered_ids());
+        $this->db->delete('DELETE FROM chat_members', []);
+        $this->assertSame([$room], $manage->administered_ids());
+
+        $this->actAs(43, [3]);
+        $this->assertSame([], $manage->administered_ids());
+    }
+
+    public function testEveryListOffersSortByOnAPhone(): void
+    {
+        $this->actAs(42, [3, self::ADMIN]);
+        $this->room('Boats');
+        // the reporter (44) can still report while muted; the author (43) must post
+        $this->moderation()->mute(44, null, '');
+        $this->actAs(43, [3]);
+        $mid = $this->messages()->send($this->room('Docks'), 'hi')['id'];
+        $this->actAs(44, [3]);
+        $this->moderation()->report($mid, '');
+        $this->actAs(42, [3, self::ADMIN]);
+
+        foreach ([
+            'ajax_rooms_table'   => Manage::ROOM_COLUMNS,
+            'ajax_reports_table' => Manage::REPORT_COLUMNS,
+            'ajax_mutes_table'   => Manage::MUTE_COLUMNS,
+        ] as $method => $columns) {
+            $html = $this->chat->$method([], ['value' => '']);
+            $this->assertStringContainsString('chat-manage-sortbar', $html, $method);
+            $bar = substr($html, (int) strpos($html, 'chat-manage-sortbar'));
+            $bar = substr($bar, 0, (int) strpos($bar, '</div>'));
+            foreach (array_keys($columns) as $key) {
+                $this->assertStringContainsString('data-sort="' . $key . '"', $bar, "{$method} {$key}");
+            }
+        }
+    }
+
+    public function testTheMutesScreenHasItsOwnPageErrorBoxOutsideTheForm(): void
+    {
+        $this->actAs(42, [3, self::ADMIN]);
+
+        $html = $this->chat->rout_manage_mutes([], []);
+
+        $form_end = (int) strpos($html, '</form>');
+        $this->assertGreaterThan($form_end, (int) strpos($html, 'chat-manage-page-error'));
     }
 
     /* ----------------------------------------------------------- templates */

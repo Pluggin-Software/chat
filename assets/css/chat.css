@@ -1511,9 +1511,9 @@
     text-decoration: none;
 }
 
-.chat-btn--danger {
-    border-color: var(--chat-danger, #9c2f24);
-    background: var(--chat-danger, #9c2f24);
+.chat-manage .chat-btn--danger {
+    border-color: var(--chat-danger);
+    background: var(--chat-danger);
 }
 
 .chat-manage button:focus-visible,
@@ -1746,7 +1746,36 @@
     font-size: 0.9em;
 }
 
+.chat-manage-sortbar {
+    display: none;
+}
+
 @media (max-width: 720px) {
+    /* the table head is hidden on a phone: its sort buttons come here */
+    .chat-manage-sortbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        margin: 0 0 10px;
+        color: var(--chat-muted);
+        font-size: 0.9em;
+    }
+
+    .chat-manage-sortbar .es_list_sort {
+        padding: 4px 10px;
+        border: 1px solid var(--chat-line);
+        border-radius: 999px;
+        background: var(--chat-card);
+        color: var(--chat-ink);
+        font: inherit;
+    }
+
+    .chat-manage-sortbar .es_list_sort[aria-pressed="true"] {
+        border-color: var(--chat-primary);
+        color: var(--chat-primary);
+    }
+
     .chat-manage-table thead {
         position: absolute;
         width: 1px;
