@@ -153,6 +153,52 @@ final class ConversationsTest extends TestCase
         $this->assertSame(2, $list[0]['unread']);
     }
 
+    /**
+     * The page polls every few seconds, so the list costs the same number of
+     * queries for one conversation as for five: unread is one grouped count,
+     * not one COUNT per conversation.
+     */
+    public function testTheListCostsTheSameQueriesHoweverManyConversations(): void
+    {
+        $hits = function (): int {
+            $before = $_SESSION['db_hits'];
+            $this->conversations()->list_for_me();
+
+            return $_SESSION['db_hits'] - $before;
+        };
+
+        $this->conversations()->start_direct([43]);
+        $one = $hits();
+
+        $this->conversations()->start_direct([44]);
+        $this->conversations()->start_direct([45]);
+        $this->conversations()->start_direct([43, 44]);
+        $this->conversations()->start_direct([44, 45]);
+        $this->assertCount(5, $this->conversations()->list_for_me());
+
+        $this->assertSame($one, $hits());
+    }
+
+    public function testUnreadCountsEachConversationOnItsOwn(): void
+    {
+        $a = $this->conversations()->start_direct([43])['id'];
+        $b = $this->conversations()->start_direct([44])['id'];
+
+        $this->actAs(43, [3]);
+        $this->messages()->send($a, 'one');
+        $this->messages()->send($a, 'two');
+        $this->actAs(44, [3]);
+        $this->messages()->send($b, 'three');
+
+        $this->actAs(42, [3]);
+        $unread = [];
+        foreach ($this->conversations()->list_for_me() as $row) {
+            $unread[(int) $row['chat_conversations_id']] = $row['unread'];
+        }
+
+        $this->assertSame([$a => 2, $b => 1], [$a => $unread[$a], $b => $unread[$b]]);
+    }
+
     public function testListPutsRoomsByNameThenDirectsNewestFirst(): void
     {
         $this->room('Zebra');

@@ -213,35 +213,33 @@ final class Conversations
         }
         $in = implode(', ', $placeholders);
 
+        // my live row, if any, rides along (conversation_id + user_id is unique)
         $rows = $this->core->db->select(
-            "SELECT * FROM chat_conversations WHERE chat_conversations_id IN ($in) AND deleted = 0",
-            $params
+            "SELECT c.*, m.chat_members_id AS my_row, m.last_read_id AS my_last_read,
+                    m.muted AS my_muted, m.hidden AS my_hidden
+             FROM chat_conversations c
+             LEFT JOIN chat_members m
+               ON m.conversation_id = c.chat_conversations_id AND m.user_id = :me AND m.removed_at IS NULL
+             WHERE c.chat_conversations_id IN ($in) AND c.deleted = 0",
+            $params + ['me' => $me]
         ) ?: [];
 
-        $mine = [];
-        foreach ($this->core->db->select(
-            "SELECT conversation_id, last_read_id, muted, hidden FROM chat_members
-             WHERE user_id = :me AND removed_at IS NULL AND conversation_id IN ($in)",
-            $params + ['me' => $me]
-        ) ?: [] as $member) {
-            $mine[(int) $member['conversation_id']] = $member;
-        }
+        $unread = $this->unread_counts($in, $params, $me);
 
         $rooms   = [];
         $directs = [];
         foreach ($rows as $row) {
-            $id = (int) $row['chat_conversations_id'];
-            if ((int) ($mine[$id]['hidden'] ?? 0) === 1) {
+            $id     = (int) $row['chat_conversations_id'];
+            $has    = $row['my_row'] !== null;
+            $hidden = $has && (int) $row['my_hidden'] === 1;
+            if ($hidden) {
                 continue;
             }
             // a room I have never opened counts as read up to now
-            $last_read = isset($mine[$id])
-                ? (int) $mine[$id]['last_read_id']
-                : (int) $row['last_message_id'];
-
-            $row['last_read_id'] = $last_read;
-            $row['muted']        = (int) ($mine[$id]['muted'] ?? 0);
-            $row['unread']       = $this->unread($id, $last_read, $me);
+            $row['last_read_id'] = $has ? (int) $row['my_last_read'] : (int) $row['last_message_id'];
+            $row['muted']        = $has ? (int) $row['my_muted'] : 0;
+            $row['unread']       = $unread[$id] ?? 0;
+            unset($row['my_row'], $row['my_last_read'], $row['my_muted'], $row['my_hidden']);
 
             if ($row['kind'] === 'room') {
                 $rooms[] = $row;
@@ -412,17 +410,34 @@ final class Conversations
         return array_map(static fn(array $r): int => (int) $r['user_id'], $rows);
     }
 
-    private function unread(int $conversation_id, int $last_read, int $me): int
+    /**
+     * Unread per conversation in one grouped count: top-level messages from
+     * other people after my read position (or, with no row of mine, after
+     * the conversation's last_message_id), deleted ones left out.
+     *
+     * @return array<int,int> conversation id => count, only those above 0
+     */
+    private function unread_counts(string $in, array $params, int $me): array
     {
-        $row = $this->core->db->select(
-            'SELECT COUNT(*) AS n FROM chat_messages
-             WHERE conversation_id = :c AND chat_messages_id > :r AND parent_id = 0
-               AND user_id != :me AND deleted_at IS NULL',
-            ['c' => $conversation_id, 'r' => $last_read, 'me' => $me],
-            true
-        );
+        $rows = $this->core->db->select(
+            "SELECT msg.conversation_id, COUNT(*) AS n
+             FROM chat_messages msg
+             JOIN chat_conversations c ON c.chat_conversations_id = msg.conversation_id
+             LEFT JOIN chat_members m
+               ON m.conversation_id = msg.conversation_id AND m.user_id = :me AND m.removed_at IS NULL
+             WHERE msg.conversation_id IN ($in)
+               AND msg.parent_id = 0 AND msg.user_id != :me2 AND msg.deleted_at IS NULL
+               AND msg.chat_messages_id > COALESCE(m.last_read_id, c.last_message_id)
+             GROUP BY msg.conversation_id",
+            $params + ['me' => $me, 'me2' => $me]
+        ) ?: [];
 
-        return (int) ($row['n'] ?? 0);
+        $counts = [];
+        foreach ($rows as $row) {
+            $counts[(int) $row['conversation_id']] = (int) $row['n'];
+        }
+
+        return $counts;
     }
 
     private function existing_dm(int $me, int $other): ?int
