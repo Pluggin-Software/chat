@@ -420,9 +420,11 @@ final class Messages
      * (Attachments::delete_for_message(); a file cannot be put back by a
      * roll-back, so it goes last, and one left behind by a failure there
      * is never served: Attachments::fetch() refuses a deleted message's). A
-     * deleted thread reply gives its parent's reply_count back and bumps the
-     * parent's changed_at, so the open thread picks up the new count on its
-     * next poll.
+     * deleted thread reply gives its parent's reply_count back, recomputes
+     * last_reply_at from whatever live replies remain (NULL when none are
+     * left — deleting the latest reply must not leave it pointing at a
+     * reply that is no longer there), and bumps the parent's changed_at, so
+     * the open thread picks up the new count and time on its next poll.
      *
      * @return array{ok:bool, message?:string, id?:int}
      */
@@ -468,11 +470,24 @@ final class Messages
 
         $parent_id = (int) $row['parent_id'];
         if ($parent_id > 0) {
+            // the row above already set this reply's own deleted_at, on the
+            // same connection, in the same open transaction — so this read
+            // already excludes it, with no second pass needed
+            $latest = $db->select(
+                'SELECT MAX(created_at) AS latest FROM chat_messages WHERE parent_id = :p AND deleted_at IS NULL',
+                ['p' => $parent_id],
+                true
+            );
+            $last_reply_at = is_array($latest) ? ($latest['latest'] ?? null) : null;
+
             $ok = $ok && $db->update(
                 'UPDATE chat_messages
-                 SET reply_count = CASE WHEN reply_count > 0 THEN reply_count - 1 ELSE 0 END, changed_at = :now
+                 SET reply_count = CASE WHEN reply_count > 0 THEN reply_count - 1 ELSE 0 END,
+                     last_reply_at = ' . ($last_reply_at === null ? 'NULL' : ':lra') . ', changed_at = :now
                  WHERE chat_messages_id = :p',
-                ['now' => $now, 'p' => $parent_id]
+                $last_reply_at === null
+                    ? ['now' => $now, 'p' => $parent_id]
+                    : ['now' => $now, 'p' => $parent_id, 'lra' => $last_reply_at]
             );
         }
 

@@ -249,10 +249,19 @@ class Chat extends Modules implements ModulesInterface
      *
      * When thread_id names an open thread, two more queries answer `thread`
      * the same shape (`messages` / `changed` / `more`) for that thread's own
-     * replies only (Messages::changes()'s $parent_id filter) — never the
-     * rest of the conversation, and never a second access check: thread_id
-     * is only ever read within the conversation thread_id is already
-     * checked readable above.
+     * replies only (Messages::changes()'s $parent_id filter), from its own
+     * thread_since (validated the same way `since` is — Messages::changes()
+     * applies the same date-format check to either), answered back as
+     * thread_server_time, the value the next poll's thread_since should
+     * send — the thread keeps its own clock, not the main portion's, since
+     * a reply can change independently of the rest of the conversation.
+     * This does make a second access check, not none: each call to
+     * Messages::changes() re-verifies the conversation is readable on its
+     * own, so asking for the thread portion repeats that check rather than
+     * trusting the one already made for the main portion above — cheap
+     * (one row lookup), and necessary, since nothing else here confirms
+     * thread_id is a thread of THIS conversation before the thread query
+     * runs.
      */
     public function ajax_poll($get = [], $post = [])
     {
@@ -282,13 +291,15 @@ class Chat extends Modules implements ModulesInterface
 
             if ($thread > 0) {
                 $thread_after   = max(0, (int) ($post['thread_after_id'] ?? 0));
-                $thread_changes = $this->messages()->changes($id, $thread_after, $since, $thread);
+                $thread_since   = (string) ($post['thread_since'] ?? '');
+                $thread_changes = $this->messages()->changes($id, $thread_after, $thread_since, $thread);
 
                 $thread_out = ['messages' => [], 'changed' => [], 'more' => (bool) $thread_changes['more']];
                 foreach ($thread_changes['messages'] as $message) {
                     $thread_out[$message['id'] > $thread_after ? 'messages' : 'changed'][] = $message;
                 }
-                $out['thread'] = $thread_out;
+                $out['thread']              = $thread_out;
+                $out['thread_server_time']  = $thread_changes['server_time'];
             }
         }
 

@@ -67,8 +67,6 @@
         polling: false,
         stopped: false,
         pendingSeq: 0,
-        editing: 0,       // the message id being edited, 0 for none
-        uploadSeq: 0,
 
         // the thread pane: threadId is the open parent's message id, 0 for
         // none; threadGen is bumped by every thread open and close so a late
@@ -81,65 +79,14 @@
         threadSince: '',
         threadOldest: 0,
         threadHasEarlier: false,
-        threadLoadingEarlier: false,
-        threadEditing: 0,
-        threadUploadSeq: 0
+        threadLoadingEarlier: false
     };
-
-    // Files chosen in the composer for the open conversation: each uploads
-    // at once (ajax_upload, stored sealed and unsent) and waits here as a
-    // chip until Send names its id. {key, aid (0 while uploading), name,
-    // size, chip}. Removing a chip only forgets it; the server's Retention
-    // sweep deletes files that were never sent.
-    var uploads = [];
-
-    // the thread composer's own chosen-but-not-sent files, same shape as
-    // uploads, kept apart so switching threads (or closing one) never mixes
-    // its chips with the main composer's
-    var threadUploads = [];
 
     // the last message object drawn for each id, so Edit can put the real
     // body (already opened and mention-rendered) back in the composer
     // without scraping it out of the DOM. Shared by the main log and the
     // thread pane: a message id is unique across the whole page.
     var byId = {};
-
-    // display name -> user id, for whatever @mentions the composer's text
-    // currently means. The composer itself only ever shows "@Name" (never a
-    // token): this map is what turns "@Name" back into "@[Name](user:id)"
-    // right before posting. Edit seeds it from the message's mention_ids;
-    // the @-completion fills it the same way as people are picked.
-    // Cleared on cancel and after a successful send or save. The thread
-    // composer keeps its own map (threadMentionMap below) — one per
-    // composer, never shared, so a pick in one never leaks into the other.
-    var mentionMap = {};
-    var threadMentionMap = {};
-
-    // The composer's @-completion dropdown: active while the caret follows
-    // "@" plus at least one letter that started at the beginning of the text
-    // or after whitespace (never inside a word). The thread composer keeps
-    // its own (threadMention below), same shape.
-    var mention = {
-        active: false,
-        start: -1,
-        end: -1,
-        query: '',
-        items: [],
-        activeIndex: -1,
-        seq: 0,
-        timer: null
-    };
-
-    var threadMention = {
-        active: false,
-        start: -1,
-        end: -1,
-        query: '',
-        items: [],
-        activeIndex: -1,
-        seq: 0,
-        timer: null
-    };
 
     var el = {
         rooms: root.querySelector('[data-list="rooms"]'),
@@ -281,7 +228,8 @@
             after_id: state.after,
             since: state.since,
             thread_id: askedThread,
-            thread_after_id: state.threadAfter
+            thread_after_id: state.threadAfter,
+            thread_since: state.threadSince
         })
             .done(function (r) {
                 recovered();
@@ -291,7 +239,10 @@
                 // reopened (even the same one) or closed since: the log was redrawn
                 if (asked !== 0 && gen === state.gen) {
                     if (r.more) {
-                        openConversation(asked, true);
+                        // a full reload redraws the thread pane too (openConversation()
+                        // closes it); reopen the same one once the reload lands, so a
+                        // busy conversation never silently bumps someone out of it
+                        openConversation(asked, true, 0, askedThread);
                         return;
                     }
                     merge(r.messages || [], r.changed || []);
@@ -304,7 +255,7 @@
                             openThread(askedThread);
                         } else {
                             threadMerge(r.thread.messages || [], r.thread.changed || []);
-                            state.threadSince = r.server_time || state.threadSince;
+                            state.threadSince = r.thread_server_time || state.threadSince;
                         }
                     }
                 }
@@ -552,11 +503,18 @@
 
     /* ------------------------------------------------- open and close */
 
-    function openConversation(cid, keepUrl, aroundId) {
+    /**
+     * reopenThread: a thread id to reopen once this load lands (poll()'s
+     * r.more passes the thread that was open before the forced reload, so
+     * a busy conversation reloading mid-poll does not silently bump
+     * someone out of the thread they had open).
+     */
+    function openConversation(cid, keepUrl, aroundId, reopenThread) {
         if (!cid) {
             return;
         }
         aroundId = aroundId || 0;
+        reopenThread = reopenThread || 0;
         var gen = ++state.gen;
         state.loading = true;
         state.open = cid;
@@ -565,9 +523,9 @@
         state.oldest = 0;
         state.hasEarlier = false;
         state.conv = null;
-        cancelEdit();
-        closeMentionList();
-        clearUploads();
+        mainComposer.cancelEdit();
+        mainComposer.closeMentionList();
+        mainComposer.clearUploads();
         closeThread();
 
         var known = listEntry(cid);
@@ -613,7 +571,9 @@
                 if (r.list) {
                     renderList(r.list);
                 }
-                if (window.matchMedia && !window.matchMedia('(max-width: 720px)').matches && !el.body.disabled) {
+                if (reopenThread) {
+                    openThread(reopenThread);
+                } else if (window.matchMedia && !window.matchMedia('(max-width: 720px)').matches && !el.body.disabled) {
                     el.body.focus();
                 }
             })
@@ -638,9 +598,9 @@
         state.conv = null;
         state.after = 0;
         state.since = '';
-        cancelEdit();
-        closeMentionList();
-        clearUploads();
+        mainComposer.cancelEdit();
+        mainComposer.closeMentionList();
+        mainComposer.clearUploads();
         closeThread();
         root.classList.remove('chat--open');
         el.title.textContent = '';
@@ -665,23 +625,8 @@
         el.topic.hidden = !c.topic;
         el.menu.hidden = false;
         setMuteLabel();
-        el.body.disabled = !c.can_post;
-        el.send.disabled = !c.can_post;
-        el.attach.disabled = !c.can_post;
-        el.body.placeholder = c.can_post ? 'Write a message' : '';
-        el.note.textContent = c.can_post ? '' : (c.post_note || '');
-        threadApplyPostability(c);
-    }
-
-    /** The thread composer follows the same can_post the main one does — one conversation, one rule. */
-    function threadApplyPostability(c) {
-        el.threadBody.disabled = !c.can_post;
-        el.threadSend.disabled = !c.can_post;
-        el.threadAttach.disabled = !c.can_post;
-        el.threadBody.placeholder = c.can_post ? 'Reply' : '';
-        if (!state.threadEditing) {
-            el.threadNote.textContent = c.can_post ? '' : (c.post_note || '');
-        }
+        mainComposer.applyPostability(c);
+        threadComposer.applyPostability(c);
     }
 
     function markOpenInList() {
@@ -761,7 +706,10 @@
     /**
      * New messages go at the end (before any still sending); changed ones
      * replace what the page holds. Thread replies are not drawn in the main
-     * log; their parent comes back changed with its new reply count.
+     * log; their parent comes back changed with its new reply count — and,
+     * when that parent is the open thread's own, the pane's parent slot is
+     * redrawn too, so someone else's edit, delete or reaction to it shows
+     * there without waiting for the thread to be closed and reopened.
      */
     function merge(fresh, changed) {
         var stick = nearBottom();
@@ -780,6 +728,9 @@
                 if (state.oldest === 0) {
                     state.oldest = m.id;
                 }
+            }
+            if (state.threadId === m.id) {
+                renderThreadParent(m);
             }
         });
 
@@ -978,9 +929,9 @@
     /**
      * One message-menu click handler for both logs. inThread is true when
      * the click came from inside the thread pane (its replies, or the
-     * thread's own parent slot), which answers Edit with threadStartEdit()
-     * instead of startEdit() and never answers "thread" (that item is never
-     * drawn there — messageMenu()'s own opts.thread check).
+     * thread's own parent slot), which answers Edit through threadComposer
+     * instead of mainComposer and never answers "thread" (that item is
+     * never drawn there — messageMenu()'s own opts.thread check).
      */
     function handleMsgAction(e, inThread) {
         var action = e.target.closest('[data-msg-action]');
@@ -998,11 +949,7 @@
         if (kind === 'thread') {
             openThread(mid);
         } else if (kind === 'edit') {
-            if (inThread) {
-                threadStartEdit(mid);
-            } else {
-                startEdit(mid);
-            }
+            (inThread ? threadComposer : mainComposer).startEdit(byId[mid]);
         } else if (kind === 'delete') {
             confirmOnMessage(li, 'Delete this message?', 'Delete', function () {
                 deleteMessage(mid);
@@ -1059,63 +1006,7 @@
         li.appendChild(bar);
     }
 
-    /* ----------------------------------------------------- edit / delete */
-
-    function startEdit(mid) {
-        var m = byId[mid];
-        if (!m || el.body.disabled) {
-            return;
-        }
-        closeMentionList();
-        state.editing = mid;
-        mentionMap = {};
-        var ids = m.mention_ids || {};
-        Object.keys(ids).forEach(function (name) {
-            mentionMap[name] = ids[name];
-        });
-        el.body.value = m.body;
-        autosize();
-        el.body.focus();
-        el.send.textContent = 'Save';
-        el.note.textContent = 'Editing — Esc to cancel';
-    }
-
-    function cancelEdit() {
-        if (!state.editing) {
-            return;
-        }
-        state.editing = 0;
-        mentionMap = {};
-        el.body.value = '';
-        autosize();
-        el.send.textContent = 'Send';
-        el.note.textContent = '';
-    }
-
-    function saveEdit() {
-        closeMentionList();
-        var mid = state.editing;
-        var tokenized = applyMentionTokens(el.body.value, mentionMap);
-        el.send.disabled = true;
-
-        call('ajax_edit', {message_id: mid, body: tokenized})
-            .done(function (r) {
-                if (r.message) {
-                    updateMessageEverywhere(r.message);
-                }
-                cancelEdit();
-            })
-            .fail(function (xhr) {
-                if (xhr.status === 401) {
-                    signedOut();
-                    return;
-                }
-                el.note.textContent = refusal(xhr, "Your edit couldn't be saved — try again");
-            })
-            .always(function () {
-                el.send.disabled = false;
-            });
-    }
+    /* ----------------------------------------------------------- delete */
 
     /**
      * Deletes a message wherever it lives — the main log, the thread pane's
@@ -1124,11 +1015,11 @@
      * the same either way, only where the menu was opened differs.
      */
     function deleteMessage(mid) {
-        if (state.editing === mid) {
-            cancelEdit();
+        if (mainComposer.isEditing(mid)) {
+            mainComposer.cancelEdit();
         }
-        if (state.threadEditing === mid) {
-            threadCancelEdit();
+        if (threadComposer.isEditing(mid)) {
+            threadComposer.cancelEdit();
         }
         call('ajax_delete', {message_id: mid})
             .done(function (r) {
@@ -1352,10 +1243,11 @@
     }
 
     function closeAllReactionPickers() {
-        Array.prototype.forEach.call(el.messages.querySelectorAll('.chat-react-picker'), function (p) {
+        // root, not el.messages: a picker can be open in the thread pane too
+        Array.prototype.forEach.call(root.querySelectorAll('.chat-react-picker'), function (p) {
             p.hidden = true;
         });
-        Array.prototype.forEach.call(el.messages.querySelectorAll('.chat-msg-react-btn'), function (b) {
+        Array.prototype.forEach.call(root.querySelectorAll('.chat-msg-react-btn'), function (b) {
             b.setAttribute('aria-expanded', 'false');
         });
     }
@@ -1463,126 +1355,6 @@
         } else {
             li.appendChild(fresh);
         }
-    }
-
-    /* --------------------------------------------------------- uploads */
-
-    el.attach.addEventListener('click', function () {
-        if (!state.open || el.attach.disabled) {
-            return;
-        }
-        el.fileInput.click();
-    });
-
-    el.fileInput.addEventListener('change', function () {
-        var files = Array.prototype.slice.call(el.fileInput.files || []);
-        el.fileInput.value = '';
-        files.forEach(uploadFile);
-    });
-
-    function uploadFile(file) {
-        var cid = state.open;
-        if (!cid) {
-            return;
-        }
-        // over PHP's own limit the post arrives empty, so say it here first,
-        // in the server's own words (Attachments::too_big())
-        if (file.size > MAX_UPLOAD_BYTES) {
-            el.note.textContent = 'That file is over ' + (parseInt(boot.max_upload_mb, 10) || 10) + ' MB.';
-            return;
-        }
-        el.note.textContent = '';
-
-        var entry = {key: ++state.uploadSeq, aid: 0, name: file.name, size: file.size, chip: null};
-        entry.chip = uploadChip(entry);
-        uploads.push(entry);
-        el.uploads.appendChild(entry.chip);
-        showUploads();
-
-        var form = new window.FormData();
-        form.append('conversation_id', String(cid));
-        form.append('file', file, file.name);
-
-        call('ajax_upload', form)
-            .done(function (r) {
-                if (cid !== state.open || uploads.indexOf(entry) === -1) {
-                    return;
-                }
-                if (!r || !r.attachment) {
-                    dropUpload(entry);
-                    el.note.textContent = "The file didn't arrive — try again.";
-                    return;
-                }
-                entry.aid = r.attachment.id;
-                entry.name = r.attachment.name;
-                entry.size = r.attachment.size;
-                var fresh = uploadChip(entry);
-                entry.chip.replaceWith(fresh);
-                entry.chip = fresh;
-            })
-            .fail(function (xhr) {
-                if (cid !== state.open || uploads.indexOf(entry) === -1) {
-                    return;
-                }
-                dropUpload(entry);
-                if (xhr.status === 401) {
-                    signedOut();
-                    return;
-                }
-                el.note.textContent = refusal(xhr, "The file didn't arrive — try again.");
-            });
-    }
-
-    /** A chip: the name, the size (or "uploading…"), and × to take it off. */
-    function uploadChip(entry) {
-        var li = document.createElement('li');
-        li.className = 'chat-upload' + (entry.aid ? '' : ' chat-upload--busy');
-        var name = document.createElement('span');
-        name.className = 'chat-upload-name';
-        name.textContent = entry.name;
-        name.title = entry.name;
-        li.appendChild(name);
-        var size = document.createElement('span');
-        size.className = 'chat-upload-size';
-        size.textContent = entry.aid ? sizeLabel(entry.size) : 'uploading…';
-        li.appendChild(size);
-        var x = document.createElement('button');
-        x.type = 'button';
-        x.className = 'chat-upload-remove';
-        x.setAttribute('aria-label', 'Remove ' + entry.name);
-        x.title = 'Remove';
-        x.textContent = '×';
-        x.addEventListener('click', function () {
-            dropUpload(entry);
-            el.body.focus();
-        });
-        li.appendChild(x);
-        return li;
-    }
-
-    function dropUpload(entry) {
-        var i = uploads.indexOf(entry);
-        if (i !== -1) {
-            uploads.splice(i, 1);
-        }
-        if (entry.chip) {
-            entry.chip.remove();
-        }
-        showUploads();
-    }
-
-    function clearUploads() {
-        uploads = [];
-        el.uploads.replaceChildren();
-        showUploads();
-    }
-
-    function showUploads() {
-        el.uploads.hidden = uploads.length === 0;
-    }
-
-    function uploadsBusy() {
-        return uploads.some(function (u) { return !u.aid; });
     }
 
     /** What I just typed, shown at once until the server answers. */
@@ -1809,7 +1581,7 @@
             renderThreadParent(known);
         }
         if (state.conv) {
-            threadApplyPostability(state.conv);
+            threadComposer.applyPostability(state.conv);
         }
         root.classList.add('chat--thread-open');
         el.thread.hidden = false;
@@ -1865,9 +1637,9 @@
         state.threadOldest = 0;
         state.threadHasEarlier = false;
         state.threadLoadingEarlier = false;
-        threadCancelEdit();
-        threadCloseMentionList();
-        threadClearUploads();
+        threadComposer.cancelEdit();
+        threadComposer.closeMentionList();
+        threadComposer.clearUploads();
         root.classList.remove('chat--thread-open');
         el.thread.hidden = true;
         el.threadParent.replaceChildren();
@@ -1944,259 +1716,13 @@
     });
     el.threadEarlier.addEventListener('click', threadLoadEarlier);
 
-    /* ----------------------------------------------- thread: edit / delete */
-
-    function threadStartEdit(mid) {
-        var m = byId[mid];
-        if (!m || el.threadBody.disabled) {
-            return;
-        }
-        threadCloseMentionList();
-        state.threadEditing = mid;
-        threadMentionMap = {};
-        var ids = m.mention_ids || {};
-        Object.keys(ids).forEach(function (name) {
-            threadMentionMap[name] = ids[name];
-        });
-        el.threadBody.value = m.body;
-        threadAutosize();
-        el.threadBody.focus();
-        el.threadSend.textContent = 'Save';
-        el.threadNote.textContent = 'Editing — Esc to cancel';
-    }
-
-    function threadCancelEdit() {
-        if (!state.threadEditing) {
-            return;
-        }
-        state.threadEditing = 0;
-        threadMentionMap = {};
-        el.threadBody.value = '';
-        threadAutosize();
-        el.threadSend.textContent = 'Reply';
-        el.threadNote.textContent = '';
-    }
-
-    function threadSaveEdit() {
-        threadCloseMentionList();
-        var mid = state.threadEditing;
-        var tokenized = applyMentionTokens(el.threadBody.value, threadMentionMap);
-        el.threadSend.disabled = true;
-
-        call('ajax_edit', {message_id: mid, body: tokenized})
-            .done(function (r) {
-                if (r.message) {
-                    updateMessageEverywhere(r.message);
-                }
-                threadCancelEdit();
-            })
-            .fail(function (xhr) {
-                if (xhr.status === 401) {
-                    signedOut();
-                    return;
-                }
-                el.threadNote.textContent = refusal(xhr, "Your edit couldn't be saved — try again");
-            })
-            .always(function () {
-                el.threadSend.disabled = false;
-            });
-    }
-
-    function threadAutosize() {
-        el.threadBody.style.height = 'auto';
-        el.threadBody.style.height = Math.min(el.threadBody.scrollHeight, 200) + 'px';
-    }
-
-    /* ------------------------------------------------- thread: uploads */
-
-    el.threadAttach.addEventListener('click', function () {
-        if (!state.open || !state.threadId || el.threadAttach.disabled) {
-            return;
-        }
-        el.threadFileInput.click();
-    });
-
-    el.threadFileInput.addEventListener('change', function () {
-        var files = Array.prototype.slice.call(el.threadFileInput.files || []);
-        el.threadFileInput.value = '';
-        files.forEach(threadUploadFile);
-    });
-
-    function threadUploadFile(file) {
-        var cid = state.open;
-        if (!cid || !state.threadId) {
-            return;
-        }
-        if (file.size > MAX_UPLOAD_BYTES) {
-            el.threadNote.textContent = 'That file is over ' + (parseInt(boot.max_upload_mb, 10) || 10) + ' MB.';
-            return;
-        }
-        el.threadNote.textContent = '';
-
-        var entry = {key: ++state.threadUploadSeq, aid: 0, name: file.name, size: file.size, chip: null};
-        entry.chip = threadUploadChip(entry);
-        threadUploads.push(entry);
-        el.threadUploads.appendChild(entry.chip);
-        threadShowUploads();
-
-        var form = new window.FormData();
-        form.append('conversation_id', String(cid));
-        form.append('file', file, file.name);
-
-        call('ajax_upload', form)
-            .done(function (r) {
-                if (cid !== state.open || threadUploads.indexOf(entry) === -1) {
-                    return;
-                }
-                if (!r || !r.attachment) {
-                    threadDropUpload(entry);
-                    el.threadNote.textContent = "The file didn't arrive — try again.";
-                    return;
-                }
-                entry.aid = r.attachment.id;
-                entry.name = r.attachment.name;
-                entry.size = r.attachment.size;
-                var fresh = threadUploadChip(entry);
-                entry.chip.replaceWith(fresh);
-                entry.chip = fresh;
-            })
-            .fail(function (xhr) {
-                if (cid !== state.open || threadUploads.indexOf(entry) === -1) {
-                    return;
-                }
-                threadDropUpload(entry);
-                if (xhr.status === 401) {
-                    signedOut();
-                    return;
-                }
-                el.threadNote.textContent = refusal(xhr, "The file didn't arrive — try again.");
-            });
-    }
-
-    function threadUploadChip(entry) {
-        var li = document.createElement('li');
-        li.className = 'chat-upload' + (entry.aid ? '' : ' chat-upload--busy');
-        var name = document.createElement('span');
-        name.className = 'chat-upload-name';
-        name.textContent = entry.name;
-        name.title = entry.name;
-        li.appendChild(name);
-        var size = document.createElement('span');
-        size.className = 'chat-upload-size';
-        size.textContent = entry.aid ? sizeLabel(entry.size) : 'uploading…';
-        li.appendChild(size);
-        var x = document.createElement('button');
-        x.type = 'button';
-        x.className = 'chat-upload-remove';
-        x.setAttribute('aria-label', 'Remove ' + entry.name);
-        x.title = 'Remove';
-        x.textContent = '×';
-        x.addEventListener('click', function () {
-            threadDropUpload(entry);
-            el.threadBody.focus();
-        });
-        li.appendChild(x);
-        return li;
-    }
-
-    function threadDropUpload(entry) {
-        var i = threadUploads.indexOf(entry);
-        if (i !== -1) {
-            threadUploads.splice(i, 1);
-        }
-        if (entry.chip) {
-            entry.chip.remove();
-        }
-        threadShowUploads();
-    }
-
-    function threadClearUploads() {
-        threadUploads = [];
-        el.threadUploads.replaceChildren();
-        threadShowUploads();
-    }
-
-    function threadShowUploads() {
-        el.threadUploads.hidden = threadUploads.length === 0;
-    }
-
-    function threadUploadsBusy() {
-        return threadUploads.some(function (u) { return !u.aid; });
-    }
-
-    /* --------------------------------------------------------- sending */
-
-    el.compose.addEventListener('submit', function (e) {
-        e.preventDefault();
-        send();
-    });
-
-    el.body.addEventListener('keydown', function (e) {
-        if (mention.active && !el.mentionList.hidden) {
-            if (e.key === 'ArrowDown') {
-                e.preventDefault();
-                moveMentionActive(1);
-                return;
-            }
-            if (e.key === 'ArrowUp') {
-                e.preventDefault();
-                moveMentionActive(-1);
-                return;
-            }
-            if (e.key === 'Enter') {
-                e.preventDefault();
-                var picked = mention.items[mention.activeIndex];
-                if (picked) {
-                    pickMention(picked.id, picked.name);
-                }
-                return;
-            }
-            if (e.key === 'Escape') {
-                e.preventDefault();
-                closeMentionList();
-                return;
-            }
-        }
-        if (e.key === 'Escape' && state.editing) {
-            e.preventDefault();
-            cancelEdit();
-        } else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-            e.preventDefault();
-            send();
-        }
-    });
-
-    el.body.addEventListener('input', function () {
-        autosize();
-        checkMention();
-    });
-
-    ['keyup', 'click'].forEach(function (type) {
-        el.body.addEventListener(type, function (e) {
-            if (type === 'keyup' && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].indexOf(e.key) === -1) {
-                return;
-            }
-            checkMention();
-        });
-    });
-
-    document.addEventListener('click', function (e) {
-        if (!e.target.closest('.chat-compose')) {
-            closeMentionList();
-        }
-    });
-
-    function autosize() {
-        el.body.style.height = 'auto';
-        el.body.style.height = Math.min(el.body.scrollHeight, 200) + 'px';
-    }
-
-    /* ----------------------------------------------- @-mention completion */
+    /* --------------------------------------------------- composer helpers */
 
     /**
      * The "@word" ending right at the caret, only when it starts at the
      * beginning of the text or right after whitespace — never inside a
      * word, so "name@example.com" or "@Bentley" mid-type never opens it.
+     * Shared by both composers (each passes its own textarea).
      */
     function mentionQueryAt(body, pos) {
         var before = body.value.slice(0, pos);
@@ -2207,219 +1733,19 @@
         return {start: pos - m[1].length - 1, query: m[1]};
     }
 
-    function checkMention() {
-        if (!state.open || el.body.disabled || el.body.selectionStart !== el.body.selectionEnd) {
-            closeMentionList();
-            return;
-        }
-        var hit = mentionQueryAt(el.body, el.body.selectionStart);
-        if (!hit) {
-            closeMentionList();
-            return;
-        }
-        mention.active = true;
-        mention.start = hit.start;
-        mention.end = el.body.selectionStart;
-        mention.query = hit.query;
-        clearTimeout(mention.timer);
-        mention.timer = setTimeout(fetchMentionMatches, 250);
-    }
-
-    function fetchMentionMatches() {
-        if (!mention.active) {
-            return;
-        }
-        var ticket = ++mention.seq;
-        var cid = state.open;
-        call('ajax_members', {conversation_id: cid, q: mention.query}).done(function (r) {
-            if (ticket !== mention.seq || !mention.active || cid !== state.open) {
-                return;
-            }
-            renderMentionList(r.people || []);
-        });
-    }
-
-    function renderMentionList(people) {
-        mention.items = people;
-        mention.activeIndex = people.length ? 0 : -1;
-        el.mentionList.replaceChildren();
-        if (!people.length) {
-            el.mentionList.hidden = true;
-            el.body.setAttribute('aria-expanded', 'false');
-            return;
-        }
-        var items = document.createDocumentFragment();
-        people.forEach(function (p, i) {
-            var li = document.createElement('li');
-            li.setAttribute('role', 'option');
-            var b = document.createElement('button');
-            b.type = 'button';
-            b.className = 'chat-mention-item' + (i === 0 ? ' is-active' : '');
-            b.setAttribute('data-mention-person', String(p.id));
-            b.setAttribute('data-mention-name', p.name);
-            b.textContent = p.name;
-            li.appendChild(b);
-            items.appendChild(li);
-        });
-        el.mentionList.replaceChildren(items);
-        el.mentionList.hidden = false;
-        el.body.setAttribute('aria-expanded', 'true');
-    }
-
-    function moveMentionActive(delta) {
-        if (!mention.items.length) {
-            return;
-        }
-        mention.activeIndex = (mention.activeIndex + delta + mention.items.length) % mention.items.length;
-        Array.prototype.forEach.call(el.mentionList.querySelectorAll('.chat-mention-item'), function (b, i) {
-            b.classList.toggle('is-active', i === mention.activeIndex);
-        });
-    }
-
-    /** Replaces the typed "@word" with "@Name " (plain text) and records the mapping for send/save to tokenize. */
-    function pickMention(id, name) {
-        var text = el.body.value;
-        var insert = '@' + name + ' ';
-        el.body.value = text.slice(0, mention.start) + insert + text.slice(mention.end);
-        var caret = mention.start + insert.length;
-        el.body.setSelectionRange(caret, caret);
-        mentionMap[name] = id;
-        closeMentionList();
-        autosize();
-        el.body.focus();
-    }
-
-    function closeMentionList() {
-        mention.active = false;
-        mention.items = [];
-        mention.activeIndex = -1;
-        clearTimeout(mention.timer);
-        el.mentionList.hidden = true;
-        el.mentionList.replaceChildren();
-        el.body.setAttribute('aria-expanded', 'false');
-    }
-
-    el.mentionList.addEventListener('click', function (e) {
-        var b = e.target.closest('[data-mention-person]');
-        if (!b) {
-            return;
-        }
-        pickMention(parseInt(b.getAttribute('data-mention-person'), 10), b.getAttribute('data-mention-name'));
-    });
-
-    /* ----------------------------------------- thread: @-mention completion */
-
-    function threadCheckMention() {
-        if (!state.open || el.threadBody.disabled || el.threadBody.selectionStart !== el.threadBody.selectionEnd) {
-            threadCloseMentionList();
-            return;
-        }
-        var hit = mentionQueryAt(el.threadBody, el.threadBody.selectionStart);
-        if (!hit) {
-            threadCloseMentionList();
-            return;
-        }
-        threadMention.active = true;
-        threadMention.start = hit.start;
-        threadMention.end = el.threadBody.selectionStart;
-        threadMention.query = hit.query;
-        clearTimeout(threadMention.timer);
-        threadMention.timer = setTimeout(threadFetchMentionMatches, 250);
-    }
-
-    function threadFetchMentionMatches() {
-        if (!threadMention.active) {
-            return;
-        }
-        var ticket = ++threadMention.seq;
-        var cid = state.open;
-        call('ajax_members', {conversation_id: cid, q: threadMention.query}).done(function (r) {
-            if (ticket !== threadMention.seq || !threadMention.active || cid !== state.open) {
-                return;
-            }
-            threadRenderMentionList(r.people || []);
-        });
-    }
-
-    function threadRenderMentionList(people) {
-        threadMention.items = people;
-        threadMention.activeIndex = people.length ? 0 : -1;
-        el.threadMentionList.replaceChildren();
-        if (!people.length) {
-            el.threadMentionList.hidden = true;
-            el.threadBody.setAttribute('aria-expanded', 'false');
-            return;
-        }
-        var items = document.createDocumentFragment();
-        people.forEach(function (p, i) {
-            var li = document.createElement('li');
-            li.setAttribute('role', 'option');
-            var b = document.createElement('button');
-            b.type = 'button';
-            b.className = 'chat-mention-item' + (i === 0 ? ' is-active' : '');
-            b.setAttribute('data-mention-person', String(p.id));
-            b.setAttribute('data-mention-name', p.name);
-            b.textContent = p.name;
-            li.appendChild(b);
-            items.appendChild(li);
-        });
-        el.threadMentionList.replaceChildren(items);
-        el.threadMentionList.hidden = false;
-        el.threadBody.setAttribute('aria-expanded', 'true');
-    }
-
-    function threadMoveMentionActive(delta) {
-        if (!threadMention.items.length) {
-            return;
-        }
-        threadMention.activeIndex = (threadMention.activeIndex + delta + threadMention.items.length) % threadMention.items.length;
-        Array.prototype.forEach.call(el.threadMentionList.querySelectorAll('.chat-mention-item'), function (b, i) {
-            b.classList.toggle('is-active', i === threadMention.activeIndex);
-        });
-    }
-
-    function threadPickMention(id, name) {
-        var text = el.threadBody.value;
-        var insert = '@' + name + ' ';
-        el.threadBody.value = text.slice(0, threadMention.start) + insert + text.slice(threadMention.end);
-        var caret = threadMention.start + insert.length;
-        el.threadBody.setSelectionRange(caret, caret);
-        threadMentionMap[name] = id;
-        threadCloseMentionList();
-        threadAutosize();
-        el.threadBody.focus();
-    }
-
-    function threadCloseMentionList() {
-        threadMention.active = false;
-        threadMention.items = [];
-        threadMention.activeIndex = -1;
-        clearTimeout(threadMention.timer);
-        el.threadMentionList.hidden = true;
-        el.threadMentionList.replaceChildren();
-        el.threadBody.setAttribute('aria-expanded', 'false');
-    }
-
-    el.threadMentionList.addEventListener('click', function (e) {
-        var b = e.target.closest('[data-mention-person]');
-        if (!b) {
-            return;
-        }
-        threadPickMention(parseInt(b.getAttribute('data-mention-person'), 10), b.getAttribute('data-mention-name'));
-    });
-
     /** Regex-escape one piece of text so it can go inside a RegExp literal. */
     function escapeRegExp(s) {
         return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     }
 
     /**
-     * "@Name" -> "@[Name](user:id)" for every name mentionMap knows, so the
-     * composer can keep showing plain text while the server still gets the
-     * token it needs to record the mention. Longest names first (so "Ben
-     * Franklin" is not left as a dangling "@Ben" + "Franklin" once "Ben" is
-     * also a known name), and only a whole name — "@Ben" does not match
-     * inside "@Bentley" — never a bare "@" with nothing recognized after it.
+     * "@Name" -> "@[Name](user:id)" for every name a composer's mentionMap
+     * knows, so the composer can keep showing plain text while the server
+     * still gets the token it needs to record the mention. Longest names
+     * first (so "Ben Franklin" is not left as a dangling "@Ben" +
+     * "Franklin" once "Ben" is also a known name), and only a whole name —
+     * "@Ben" does not match inside "@Bentley" — never a bare "@" with
+     * nothing recognized after it.
      */
     function applyMentionTokens(text, map) {
         var names = Object.keys(map).sort(function (a, b) {
@@ -2437,211 +1763,515 @@
         return result;
     }
 
-    function send() {
-        var text = el.body.value;
-        if (!state.open || el.body.disabled) {
-            return;
-        }
-        if (state.editing) {
-            if (text.trim() !== '') {
-                saveEdit();
-            }
-            return;
-        }
-        if (text.trim() === '' && uploads.length === 0) {
-            return;
-        }
-        if (uploadsBusy()) {
-            el.note.textContent = 'Wait for the file to finish uploading.';
-            return;
-        }
-        closeMentionList();
-        var sending = uploads.slice();
-        var attachmentIds = sending.map(function (u) { return u.aid; });
-        clearUploads();
-        var cid = state.open;
-        var tokenized = applyMentionTokens(text, mentionMap);
-        var pending = pendingNode(tokenized);
-        el.messages.appendChild(pending);
-        regroup();
-        scrollToEnd();
-        el.body.value = '';
-        el.note.textContent = '';
-        autosize();
-        mentionMap = {};
+    /**
+     * Builds one composer — its own mentionMap, @-completion state and
+     * chosen-but-not-sent uploads, so each composer has exactly one of
+     * each by construction, never shared and never mixed up between the
+     * main one and the thread pane's. Both are built by this one factory;
+     * only their elements, where they append a sent message, how they find
+     * an already-drawn one, and parentId() (0 for the main composer, the
+     * open thread's id for the other) differ.
+     *
+     * opts: {compose, body, send, note, uploadsEl, mentionList, attach,
+     * fileInput, list, findNode(mid), regroup(), scrollToEnd(), active(),
+     * parentId(), nodeOpts, sendLabel, placeholder, failMessage}.
+     */
+    function makeComposer(opts) {
+        var body = opts.body;
+        var sendBtn = opts.send;
+        var note = opts.note;
+        var uploadsEl = opts.uploadsEl;
+        var mentionListEl = opts.mentionList;
+        var nodeOpts = opts.nodeOpts || {};
 
-        call('ajax_send', {conversation_id: cid, body: tokenized, attachment_ids: attachmentIds})
-            .done(function (r) {
-                if (!pending.isConnected) {
+        var editing = 0;
+        var mentionMap = {};
+        var mention = {active: false, start: -1, end: -1, query: '', items: [], activeIndex: -1, seq: 0, timer: null};
+        var uploads = [];
+        var uploadSeq = 0;
+
+        function autosize() {
+            body.style.height = 'auto';
+            body.style.height = Math.min(body.scrollHeight, 200) + 'px';
+        }
+
+        /* ---- @-completion ---- */
+
+        function checkMention() {
+            if (!opts.active() || body.disabled || body.selectionStart !== body.selectionEnd) {
+                closeMentionList();
+                return;
+            }
+            var hit = mentionQueryAt(body, body.selectionStart);
+            if (!hit) {
+                closeMentionList();
+                return;
+            }
+            mention.active = true;
+            mention.start = hit.start;
+            mention.end = body.selectionStart;
+            mention.query = hit.query;
+            clearTimeout(mention.timer);
+            mention.timer = setTimeout(fetchMentionMatches, 250);
+        }
+
+        function fetchMentionMatches() {
+            if (!mention.active) {
+                return;
+            }
+            var ticket = ++mention.seq;
+            var cid = state.open;
+            call('ajax_members', {conversation_id: cid, q: mention.query}).done(function (r) {
+                if (ticket !== mention.seq || !mention.active || cid !== state.open) {
                     return;
                 }
-                if (r.message && !findMessage(r.message.id)) {
-                    pending.replaceWith(messageNode(r.message));
-                } else {
-                    pending.remove();
-                }
-                regroup();
-            })
-            .fail(function (xhr) {
-                pending.remove();
-                if (xhr.status === 401) {
-                    signedOut();
-                    return;
-                }
-                if (cid === state.open) {
-                    if (el.body.value === '') {
-                        el.body.value = text;
-                        autosize();
-                    }
-                    // the files are still unsent on the server: put their chips back
-                    sending.forEach(function (u) {
-                        if (uploads.indexOf(u) === -1) {
-                            u.chip = uploadChip(u);
-                            uploads.push(u);
-                            el.uploads.appendChild(u.chip);
-                        }
-                    });
-                    showUploads();
-                    el.note.textContent = refusal(xhr, "Your message couldn't be sent — try again");
-                }
+                renderMentionList(r.people || []);
             });
-    }
-
-    /* ------------------------------------------------------- thread: compose */
-
-    el.threadCompose.addEventListener('submit', function (e) {
-        e.preventDefault();
-        threadSend();
-    });
-
-    el.threadBody.addEventListener('keydown', function (e) {
-        if (threadMention.active && !el.threadMentionList.hidden) {
-            if (e.key === 'ArrowDown') {
-                e.preventDefault();
-                threadMoveMentionActive(1);
-                return;
-            }
-            if (e.key === 'ArrowUp') {
-                e.preventDefault();
-                threadMoveMentionActive(-1);
-                return;
-            }
-            if (e.key === 'Enter') {
-                e.preventDefault();
-                var picked = threadMention.items[threadMention.activeIndex];
-                if (picked) {
-                    threadPickMention(picked.id, picked.name);
-                }
-                return;
-            }
-            if (e.key === 'Escape') {
-                e.preventDefault();
-                threadCloseMentionList();
-                return;
-            }
         }
-        if (e.key === 'Escape' && state.threadEditing) {
-            e.preventDefault();
-            threadCancelEdit();
-        } else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-            e.preventDefault();
-            threadSend();
-        }
-    });
 
-    el.threadBody.addEventListener('input', function () {
-        threadAutosize();
-        threadCheckMention();
-    });
-
-    ['keyup', 'click'].forEach(function (type) {
-        el.threadBody.addEventListener(type, function (e) {
-            if (type === 'keyup' && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].indexOf(e.key) === -1) {
+        function renderMentionList(people) {
+            mention.items = people;
+            mention.activeIndex = people.length ? 0 : -1;
+            mentionListEl.replaceChildren();
+            if (!people.length) {
+                mentionListEl.hidden = true;
+                body.setAttribute('aria-expanded', 'false');
                 return;
             }
-            threadCheckMention();
+            var items = document.createDocumentFragment();
+            people.forEach(function (p, i) {
+                var li = document.createElement('li');
+                li.setAttribute('role', 'option');
+                var b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'chat-mention-item' + (i === 0 ? ' is-active' : '');
+                b.setAttribute('data-mention-person', String(p.id));
+                b.setAttribute('data-mention-name', p.name);
+                b.textContent = p.name;
+                li.appendChild(b);
+                items.appendChild(li);
+            });
+            mentionListEl.replaceChildren(items);
+            mentionListEl.hidden = false;
+            body.setAttribute('aria-expanded', 'true');
+        }
+
+        function moveMentionActive(delta) {
+            if (!mention.items.length) {
+                return;
+            }
+            mention.activeIndex = (mention.activeIndex + delta + mention.items.length) % mention.items.length;
+            Array.prototype.forEach.call(mentionListEl.querySelectorAll('.chat-mention-item'), function (b, i) {
+                b.classList.toggle('is-active', i === mention.activeIndex);
+            });
+        }
+
+        /** Replaces the typed "@word" with "@Name " (plain text) and records the mapping for send/save to tokenize. */
+        function pickMention(id, name) {
+            var text = body.value;
+            var insert = '@' + name + ' ';
+            body.value = text.slice(0, mention.start) + insert + text.slice(mention.end);
+            var caret = mention.start + insert.length;
+            body.setSelectionRange(caret, caret);
+            mentionMap[name] = id;
+            closeMentionList();
+            autosize();
+            body.focus();
+        }
+
+        function closeMentionList() {
+            mention.active = false;
+            mention.items = [];
+            mention.activeIndex = -1;
+            clearTimeout(mention.timer);
+            mentionListEl.hidden = true;
+            mentionListEl.replaceChildren();
+            body.setAttribute('aria-expanded', 'false');
+        }
+
+        mentionListEl.addEventListener('click', function (e) {
+            var b = e.target.closest('[data-mention-person]');
+            if (!b) {
+                return;
+            }
+            pickMention(parseInt(b.getAttribute('data-mention-person'), 10), b.getAttribute('data-mention-name'));
         });
-    });
 
-    document.addEventListener('click', function (e) {
-        if (!e.target.closest('.chat-thread-compose')) {
-            threadCloseMentionList();
-        }
-    });
+        /* ---- edit ---- */
 
-    function threadSend() {
-        var text = el.threadBody.value;
-        if (!state.open || !state.threadId || el.threadBody.disabled) {
-            return;
-        }
-        if (state.threadEditing) {
-            if (text.trim() !== '') {
-                threadSaveEdit();
+        function startEdit(m) {
+            if (!m || body.disabled) {
+                return;
             }
-            return;
-        }
-        if (text.trim() === '' && threadUploads.length === 0) {
-            return;
-        }
-        if (threadUploadsBusy()) {
-            el.threadNote.textContent = 'Wait for the file to finish uploading.';
-            return;
-        }
-        threadCloseMentionList();
-        var sending = threadUploads.slice();
-        var attachmentIds = sending.map(function (u) { return u.aid; });
-        threadClearUploads();
-        var cid = state.open;
-        var parentId = state.threadId;
-        var tokenized = applyMentionTokens(text, threadMentionMap);
-        var pending = pendingNode(tokenized);
-        el.threadReplies.appendChild(pending);
-        threadRegroup();
-        threadScrollToEnd();
-        el.threadBody.value = '';
-        el.threadNote.textContent = '';
-        threadAutosize();
-        threadMentionMap = {};
-
-        call('ajax_send', {conversation_id: cid, body: tokenized, parent_id: parentId, attachment_ids: attachmentIds})
-            .done(function (r) {
-                if (!pending.isConnected) {
-                    return;
-                }
-                if (r.message && !threadFindMessage(r.message.id)) {
-                    pending.replaceWith(messageNode(r.message, {thread: true}));
-                } else {
-                    pending.remove();
-                }
-                threadRegroup();
-                if (r.message && state.threadId === parentId) {
-                    state.threadAfter = Math.max(state.threadAfter, r.message.id);
-                }
-            })
-            .fail(function (xhr) {
-                pending.remove();
-                if (xhr.status === 401) {
-                    signedOut();
-                    return;
-                }
-                if (cid === state.open && state.threadId === parentId) {
-                    if (el.threadBody.value === '') {
-                        el.threadBody.value = text;
-                        threadAutosize();
-                    }
-                    // the files are still unsent on the server: put their chips back
-                    sending.forEach(function (u) {
-                        if (threadUploads.indexOf(u) === -1) {
-                            u.chip = threadUploadChip(u);
-                            threadUploads.push(u);
-                            el.threadUploads.appendChild(u.chip);
-                        }
-                    });
-                    threadShowUploads();
-                    el.threadNote.textContent = refusal(xhr, "Your reply couldn't be sent — try again");
-                }
+            closeMentionList();
+            editing = m.id;
+            mentionMap = {};
+            var ids = m.mention_ids || {};
+            Object.keys(ids).forEach(function (name) {
+                mentionMap[name] = ids[name];
             });
+            body.value = m.body;
+            autosize();
+            body.focus();
+            sendBtn.textContent = 'Save';
+            note.textContent = 'Editing — Esc to cancel';
+        }
+
+        function isEditing(mid) {
+            return editing === mid;
+        }
+
+        function cancelEdit() {
+            if (!editing) {
+                return;
+            }
+            editing = 0;
+            mentionMap = {};
+            body.value = '';
+            autosize();
+            sendBtn.textContent = opts.sendLabel;
+            note.textContent = '';
+        }
+
+        function saveEdit() {
+            closeMentionList();
+            var mid = editing;
+            var tokenized = applyMentionTokens(body.value, mentionMap);
+            sendBtn.disabled = true;
+
+            call('ajax_edit', {message_id: mid, body: tokenized})
+                .done(function (r) {
+                    if (r.message) {
+                        updateMessageEverywhere(r.message);
+                    }
+                    cancelEdit();
+                })
+                .fail(function (xhr) {
+                    if (xhr.status === 401) {
+                        signedOut();
+                        return;
+                    }
+                    note.textContent = refusal(xhr, "Your edit couldn't be saved — try again");
+                })
+                .always(function () {
+                    sendBtn.disabled = false;
+                });
+        }
+
+        /* ---- uploads ---- */
+
+        opts.attach.addEventListener('click', function () {
+            if (!opts.active() || opts.attach.disabled) {
+                return;
+            }
+            opts.fileInput.click();
+        });
+
+        opts.fileInput.addEventListener('change', function () {
+            var files = Array.prototype.slice.call(opts.fileInput.files || []);
+            opts.fileInput.value = '';
+            files.forEach(uploadFile);
+        });
+
+        function uploadFile(file) {
+            var cid = state.open;
+            if (!cid || !opts.active()) {
+                return;
+            }
+            // over PHP's own limit the post arrives empty, so say it here first,
+            // in the server's own words (Attachments::too_big())
+            if (file.size > MAX_UPLOAD_BYTES) {
+                note.textContent = 'That file is over ' + (parseInt(boot.max_upload_mb, 10) || 10) + ' MB.';
+                return;
+            }
+            note.textContent = '';
+
+            var entry = {key: ++uploadSeq, aid: 0, name: file.name, size: file.size, chip: null};
+            entry.chip = uploadChip(entry);
+            uploads.push(entry);
+            uploadsEl.appendChild(entry.chip);
+            showUploads();
+
+            var form = new window.FormData();
+            form.append('conversation_id', String(cid));
+            form.append('file', file, file.name);
+
+            call('ajax_upload', form)
+                .done(function (r) {
+                    if (cid !== state.open || uploads.indexOf(entry) === -1) {
+                        return;
+                    }
+                    if (!r || !r.attachment) {
+                        dropUpload(entry);
+                        note.textContent = "The file didn't arrive — try again.";
+                        return;
+                    }
+                    entry.aid = r.attachment.id;
+                    entry.name = r.attachment.name;
+                    entry.size = r.attachment.size;
+                    var fresh = uploadChip(entry);
+                    entry.chip.replaceWith(fresh);
+                    entry.chip = fresh;
+                })
+                .fail(function (xhr) {
+                    if (cid !== state.open || uploads.indexOf(entry) === -1) {
+                        return;
+                    }
+                    dropUpload(entry);
+                    if (xhr.status === 401) {
+                        signedOut();
+                        return;
+                    }
+                    note.textContent = refusal(xhr, "The file didn't arrive — try again.");
+                });
+        }
+
+        /** A chip: the name, the size (or "uploading…"), and × to take it off. */
+        function uploadChip(entry) {
+            var li = document.createElement('li');
+            li.className = 'chat-upload' + (entry.aid ? '' : ' chat-upload--busy');
+            var name = document.createElement('span');
+            name.className = 'chat-upload-name';
+            name.textContent = entry.name;
+            name.title = entry.name;
+            li.appendChild(name);
+            var size = document.createElement('span');
+            size.className = 'chat-upload-size';
+            size.textContent = entry.aid ? sizeLabel(entry.size) : 'uploading…';
+            li.appendChild(size);
+            var x = document.createElement('button');
+            x.type = 'button';
+            x.className = 'chat-upload-remove';
+            x.setAttribute('aria-label', 'Remove ' + entry.name);
+            x.title = 'Remove';
+            x.textContent = '×';
+            x.addEventListener('click', function () {
+                dropUpload(entry);
+                body.focus();
+            });
+            li.appendChild(x);
+            return li;
+        }
+
+        function dropUpload(entry) {
+            var i = uploads.indexOf(entry);
+            if (i !== -1) {
+                uploads.splice(i, 1);
+            }
+            if (entry.chip) {
+                entry.chip.remove();
+            }
+            showUploads();
+        }
+
+        function clearUploads() {
+            uploads = [];
+            uploadsEl.replaceChildren();
+            showUploads();
+        }
+
+        function showUploads() {
+            uploadsEl.hidden = uploads.length === 0;
+        }
+
+        function uploadsBusy() {
+            return uploads.some(function (u) { return !u.aid; });
+        }
+
+        /* ---- send ---- */
+
+        function send() {
+            var text = body.value;
+            if (!opts.active() || body.disabled) {
+                return;
+            }
+            if (editing) {
+                if (text.trim() !== '') {
+                    saveEdit();
+                }
+                return;
+            }
+            if (text.trim() === '' && uploads.length === 0) {
+                return;
+            }
+            if (uploadsBusy()) {
+                note.textContent = 'Wait for the file to finish uploading.';
+                return;
+            }
+            closeMentionList();
+            var sending = uploads.slice();
+            var attachmentIds = sending.map(function (u) { return u.aid; });
+            clearUploads();
+            var cid = state.open;
+            var parentId = opts.parentId();
+            var tokenized = applyMentionTokens(text, mentionMap);
+            var pending = pendingNode(tokenized);
+            opts.list.appendChild(pending);
+            opts.regroup();
+            opts.scrollToEnd();
+            body.value = '';
+            note.textContent = '';
+            autosize();
+            mentionMap = {};
+
+            call('ajax_send', {conversation_id: cid, body: tokenized, parent_id: parentId, attachment_ids: attachmentIds})
+                .done(function (r) {
+                    if (!pending.isConnected) {
+                        return;
+                    }
+                    if (r.message && !opts.findNode(r.message.id)) {
+                        pending.replaceWith(messageNode(r.message, nodeOpts));
+                    } else {
+                        pending.remove();
+                    }
+                    opts.regroup();
+                })
+                .fail(function (xhr) {
+                    pending.remove();
+                    if (xhr.status === 401) {
+                        signedOut();
+                        return;
+                    }
+                    if (cid === state.open && opts.parentId() === parentId) {
+                        if (body.value === '') {
+                            body.value = text;
+                            autosize();
+                        }
+                        // the files are still unsent on the server: put their chips back
+                        sending.forEach(function (u) {
+                            if (uploads.indexOf(u) === -1) {
+                                u.chip = uploadChip(u);
+                                uploads.push(u);
+                                uploadsEl.appendChild(u.chip);
+                            }
+                        });
+                        showUploads();
+                        note.textContent = refusal(xhr, opts.failMessage);
+                    }
+                });
+        }
+
+        /* ---- wiring ---- */
+
+        opts.compose.addEventListener('submit', function (e) {
+            e.preventDefault();
+            send();
+        });
+
+        body.addEventListener('keydown', function (e) {
+            if (mention.active && !mentionListEl.hidden) {
+                if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    moveMentionActive(1);
+                    return;
+                }
+                if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    moveMentionActive(-1);
+                    return;
+                }
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    var picked = mention.items[mention.activeIndex];
+                    if (picked) {
+                        pickMention(picked.id, picked.name);
+                    }
+                    return;
+                }
+                if (e.key === 'Escape') {
+                    e.preventDefault();
+                    closeMentionList();
+                    return;
+                }
+            }
+            if (e.key === 'Escape' && editing) {
+                e.preventDefault();
+                cancelEdit();
+            } else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+                e.preventDefault();
+                send();
+            }
+        });
+
+        body.addEventListener('input', function () {
+            autosize();
+            checkMention();
+        });
+
+        ['keyup', 'click'].forEach(function (type) {
+            body.addEventListener(type, function (e) {
+                if (type === 'keyup' && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].indexOf(e.key) === -1) {
+                    return;
+                }
+                checkMention();
+            });
+        });
+
+        document.addEventListener('click', function (e) {
+            if (!opts.compose.contains(e.target)) {
+                closeMentionList();
+            }
+        });
+
+        return {
+            startEdit: startEdit,
+            isEditing: isEditing,
+            cancelEdit: cancelEdit,
+            closeMentionList: closeMentionList,
+            clearUploads: clearUploads,
+            applyPostability: function (c) {
+                body.disabled = !c.can_post;
+                sendBtn.disabled = !c.can_post;
+                opts.attach.disabled = !c.can_post;
+                body.placeholder = c.can_post ? opts.placeholder : '';
+                if (!editing) {
+                    note.textContent = c.can_post ? '' : (c.post_note || '');
+                }
+            }
+        };
     }
+
+    var mainComposer = makeComposer({
+        compose: el.compose,
+        body: el.body,
+        send: el.send,
+        note: el.note,
+        uploadsEl: el.uploads,
+        mentionList: el.mentionList,
+        attach: el.attach,
+        fileInput: el.fileInput,
+        list: el.messages,
+        findNode: findMessage,
+        regroup: regroup,
+        scrollToEnd: scrollToEnd,
+        active: function () { return !!state.open; },
+        parentId: function () { return 0; },
+        nodeOpts: {},
+        sendLabel: 'Send',
+        placeholder: 'Write a message',
+        failMessage: "Your message couldn't be sent — try again"
+    });
+
+    var threadComposer = makeComposer({
+        compose: el.threadCompose,
+        body: el.threadBody,
+        send: el.threadSend,
+        note: el.threadNote,
+        uploadsEl: el.threadUploads,
+        mentionList: el.threadMentionList,
+        attach: el.threadAttach,
+        fileInput: el.threadFileInput,
+        list: el.threadReplies,
+        findNode: threadFindMessage,
+        regroup: threadRegroup,
+        scrollToEnd: threadScrollToEnd,
+        active: function () { return !!state.open && !!state.threadId; },
+        parentId: function () { return state.threadId; },
+        nodeOpts: {thread: true},
+        sendLabel: 'Reply',
+        placeholder: 'Reply',
+        failMessage: "Your reply couldn't be sent — try again"
+    });
 
     /* ------------------------------------------------------------ menu */
 

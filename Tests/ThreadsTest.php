@@ -201,12 +201,33 @@ final class ThreadsTest extends TestCase
         $this->call('ajax_react', ['message_id' => $reply, 'emoji' => '👍']);
 
         $poll = $this->call('ajax_poll', [
-            'conversation_id' => $room, 'after_id' => $top, 'since' => $since,
-            'thread_id' => $top, 'thread_after_id' => $reply,
+            'conversation_id' => $room, 'after_id' => $top, 'since' => '',
+            'thread_id' => $top, 'thread_after_id' => $reply, 'thread_since' => $since,
         ]);
 
         $this->assertSame([$reply], array_column($poll['thread']['changed'], 'id'));
         $this->assertSame([], $poll['thread']['messages']);
+        $this->assertMatchesRegularExpression('/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/', $poll['thread_server_time']);
+    }
+
+    /** thread_since is its own clock: the main portion's `since` does not stand in for it. */
+    public function testThePollsThreadPortionIgnoresTheMainSinceAndNeedsItsOwn(): void
+    {
+        $room  = $this->room();
+        $top   = $this->call('ajax_send', ['conversation_id' => $room, 'body' => 'question'])['message']['id'];
+        $reply = $this->call('ajax_send', ['conversation_id' => $room, 'body' => 'an answer', 'parent_id' => $top])['message']['id'];
+        $since = date('Y-m-d H:i:s', time() - 5);
+
+        $this->call('ajax_react', ['message_id' => $reply, 'emoji' => '👍']);
+
+        // 'since' names the main portion's clock; the thread gets nothing
+        // without its own 'thread_since'
+        $poll = $this->call('ajax_poll', [
+            'conversation_id' => $room, 'after_id' => $top, 'since' => $since,
+            'thread_id' => $top, 'thread_after_id' => $reply,
+        ]);
+
+        $this->assertSame([], $poll['thread']['changed']);
     }
 
     public function testThePollOmitsTheThreadKeyWhenNoThreadIsOpen(): void
@@ -234,5 +255,73 @@ final class ThreadsTest extends TestCase
             0,
             (int) $this->db->select('SELECT COUNT(*) AS n FROM chat_messages WHERE parent_id = :p', ['p' => $top], true)['n']
         );
+    }
+
+    public function testLastReplyAtIsNullWithNoReplies(): void
+    {
+        $room = $this->room();
+        $top  = $this->call('ajax_send', ['conversation_id' => $room, 'body' => 'question'])['message']['id'];
+
+        $parent = $this->call('ajax_thread', ['conversation_id' => $room, 'message_id' => $top])['parent'];
+
+        $this->assertSame(0, $parent['reply_count']);
+        $this->assertNull($parent['last_reply_at']);
+    }
+
+    /** The thread poll's parent_id filter answers only the asked-for thread, never a sibling's replies. */
+    public function testTheThreadPollFilterExcludesASiblingThreadsReplies(): void
+    {
+        $room = $this->room();
+        $topA = $this->call('ajax_send', ['conversation_id' => $room, 'body' => 'topic A'])['message']['id'];
+        $topB = $this->call('ajax_send', ['conversation_id' => $room, 'body' => 'topic B'])['message']['id'];
+        $this->call('ajax_send', ['conversation_id' => $room, 'body' => 'A reply', 'parent_id' => $topA]);
+        $replyB = $this->call('ajax_send', ['conversation_id' => $room, 'body' => 'B reply', 'parent_id' => $topB])['message']['id'];
+
+        $pollA = $this->call('ajax_poll', [
+            'conversation_id' => $room, 'after_id' => $topB, 'since' => '',
+            'thread_id' => $topA, 'thread_after_id' => 0,
+        ]);
+
+        $this->assertSame(['A reply'], array_column($pollA['thread']['messages'], 'body'));
+        $this->assertNotContains($replyB, array_column($pollA['thread']['messages'], 'id'));
+
+        $openA = $this->call('ajax_thread', ['conversation_id' => $room, 'message_id' => $topA]);
+        $this->assertSame(['A reply'], array_column($openA['replies'], 'body'));
+    }
+
+    public function testDeletingTheLatestReplyRecomputesTheParentsLastReplyAt(): void
+    {
+        $room = $this->room();
+        $top  = $this->call('ajax_send', ['conversation_id' => $room, 'body' => 'question'])['message']['id'];
+
+        $this->flood->time += 10;
+        $first  = $this->call('ajax_send', ['conversation_id' => $room, 'body' => 'first answer', 'parent_id' => $top])['message']['id'];
+        $this->flood->time += 10;
+        $latest = $this->call('ajax_send', ['conversation_id' => $room, 'body' => 'second answer', 'parent_id' => $top])['message']['id'];
+
+        $before = $this->call('ajax_thread', ['conversation_id' => $room, 'message_id' => $top])['parent'];
+        $this->assertSame(2, $before['reply_count']);
+        $firstCreatedAt = $this->db->select(
+            'SELECT created_at FROM chat_messages WHERE chat_messages_id = :id', ['id' => $first], true
+        )['created_at'];
+
+        $this->call('ajax_delete', ['message_id' => $latest]);
+
+        $after = $this->call('ajax_thread', ['conversation_id' => $room, 'message_id' => $top])['parent'];
+        $this->assertSame(1, $after['reply_count']);
+        // last_reply_at now points at the remaining reply, not the deleted (and now newer-looking) one
+        $this->assertNotNull($after['last_reply_at']);
+        $this->assertSame(
+            strtotime($firstCreatedAt),
+            strtotime($this->db->select(
+                'SELECT last_reply_at FROM chat_messages WHERE chat_messages_id = :id', ['id' => $top], true
+            )['last_reply_at'])
+        );
+
+        // deleting the one remaining reply too leaves no reply to point at
+        $this->call('ajax_delete', ['message_id' => $first]);
+        $empty = $this->call('ajax_thread', ['conversation_id' => $room, 'message_id' => $top])['parent'];
+        $this->assertSame(0, $empty['reply_count']);
+        $this->assertNull($empty['last_reply_at']);
     }
 }
