@@ -457,6 +457,52 @@ final class ExportsTest extends TestCase
         $this->assertFalse($this->exports()->is_officer(self::OFFICER));
     }
 
+    public function testARevokeKeepsTheRecordAndAGrantReactivatesIt(): void
+    {
+        $this->actAs(self::SUPER, [1]);
+        $this->assertTrue($this->exports()->grant_officer(self::OFFICER)['ok']);
+        $this->assertTrue($this->exports()->revoke_officer(self::OFFICER)['ok']);
+
+        $row = $this->db->select('SELECT * FROM chat_records_officers WHERE user_id = :u', ['u' => self::OFFICER], true);
+        $this->assertSame(self::SUPER, (int) $row['revoked_by']);
+        $this->assertNotNull($row['revoked_at']);
+        $this->assertFalse($this->exports()->is_officer(self::OFFICER));
+        $this->assertSame([], $this->exports()->officers());
+        $past = $this->exports()->officers(true);
+        $this->assertSame(['Rhea Cord', 'Sam Super'], [$past[0]['name'], $past[0]['revoked_by']]);
+        $this->assertArrayHasKey(self::OFFICER, $this->exports()->officer_candidates(), 'a past officer can be granted again');
+
+        // a revoked officer is refused like anyone else
+        $dm = $this->dm();
+        $this->actAs(self::OFFICER, [3]);
+        $this->assertSame(Exports::NOT_OFFICER, $this->exports()->records($dm, null, null, 'csv', 'audit', false)['message']);
+
+        $this->user(61, 'Sue', 'Second');
+        $this->actAs(61, [1]);
+        $this->assertTrue($this->exports()->grant_officer(self::OFFICER)['ok']);
+        $row = $this->db->select('SELECT * FROM chat_records_officers WHERE user_id = :u', ['u' => self::OFFICER], true);
+        $this->assertSame([61, null, null], [(int) $row['granted_by'], $row['revoked_at'], $row['revoked_by']]);
+        $this->assertTrue($this->exports()->is_officer(self::OFFICER));
+        $this->assertSame(1, (int) $this->db->select('SELECT COUNT(*) AS n FROM chat_records_officers', [], true)['n']);
+        $this->assertSame([], $this->exports()->officers(true));
+    }
+
+    public function testParticipantsAreToldOnlyOnceTheFileIsBuilt(): void
+    {
+        $dm = $this->dm();
+        $this->makeOfficer(self::OFFICER);
+        $this->actAs(self::OFFICER, [3]);
+        // the messages can't be read, so the file can't be built
+        $this->db->exec('ALTER TABLE chat_messages RENAME TO chat_messages_away');
+
+        $r = $this->exports()->records($dm, null, null, 'csv', 'Audit', true);
+
+        $this->assertFalse($r['ok']);
+        $this->assertSame(Exports::NOT_BUILT, $r['message']);
+        $this->assertSame(1, $this->logCount(), 'the log row still came first');
+        $this->assertSame([], $this->bells->added);
+    }
+
     public function testTheLogIsForSuperUsersOnly(): void
     {
         $dm = $this->dm();
@@ -482,38 +528,46 @@ final class ExportsTest extends TestCase
     }
 
     /**
-     * chat_export_log is insert only: nothing in the module updates or
-     * deletes a row of it, Retention (Task 17) included.
+     * chat_export_log is append only, by construction: outside the tests,
+     * the name appears in Exports.php, in config.php's db_tables and in its
+     * own install script, and nowhere else (updates.php and every other
+     * class, comments included); and in Exports.php every string that
+     * names it is a whole INSERT INTO it or a SELECT. Every file is read,
+     * not just the classes, so a trait, updates.php or a script cannot
+     * slip past. Task 17 adds a behavioral retention test on top.
      */
-    public function testNothingUpdatesOrDeletesTheExportLog(): void
+    public function testOnlyExportsInsertsOrSelectsTheLog(): void
     {
-        $root  = Paths::module('Chat');
-        $files = array_merge(glob($root . '/*.php') ?: [], glob($root . '/Concerns/*.php') ?: []);
-        $this->assertNotEmpty($files);
+        $root    = Paths::module('Chat');
+        $allowed = ['Exports.php', 'config.php', 'assets/install/chat_export_log.sql'];
+        $seen    = [];
 
-        $classes = [];
+        $files = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS));
         foreach ($files as $file) {
-            $name = basename($file, '.php');
-            // config.php, updates.php and index.php (a folder guard that
-            // redirects and exits) are not classes: never autoload them
-            if (!ctype_upper($name[0])) {
+            $relative = substr((string) $file->getPathname(), strlen($root) + 1);
+            if (str_starts_with($relative, 'Tests/') || str_starts_with($relative, '.git/')
+                || !in_array($file->getExtension(), ['php', 'sql', 'twig', 'js'], true)) {
                 continue;
             }
-            $fqcn = str_contains($file, '/Concerns/')
-                ? 'estuaries_modules\\Chat\\Concerns\\' . $name
-                : 'estuaries_modules\\Chat\\' . $name;
-            if (class_exists($fqcn) || trait_exists($fqcn) || interface_exists($fqcn)) {
-                $classes[] = $fqcn;
+            $seen[] = $relative;
+            if (preg_match('/chat_export_log/', (string) file_get_contents($file->getPathname())) === 1) {
+                $this->assertContains($relative, $allowed, "{$relative} names chat_export_log");
             }
         }
-        $this->assertContains(Exports::class, $classes);
-        $this->assertContains(Chat::class, $classes);
+        $this->assertContains('updates.php', $seen);
+        $this->assertContains('Concerns/ManageScreens.php', $seen);
 
-        foreach ($classes as $class) {
-            $source = SourceOf::class_text($class);
-            $this->assertDoesNotMatchRegularExpression('/\bUPDATE\s+`?chat_export_log\b/i', $source, $class);
-            $this->assertDoesNotMatchRegularExpression('/\bDELETE\s+FROM\s+`?chat_export_log\b/i', $source, $class);
-            $this->assertDoesNotMatchRegularExpression('/\b(?:TRUNCATE|DROP)\s+(?:TABLE\s+)?`?chat_export_log\b/i', $source, $class);
+        $statements = 0;
+        foreach (token_get_all((string) file_get_contents($root . '/Exports.php')) as $token) {
+            if (!is_array($token) || !in_array($token[0], [T_CONSTANT_ENCAPSED_STRING, T_ENCAPSED_AND_WHITESPACE], true)
+                || preg_match('/\bchat_export_log\b/', $token[1]) !== 1) {
+                continue;
+            }
+            $statements++;
+            $sql = trim($token[1], " \t\n\r'\"");
+            $this->assertMatchesRegularExpression('/^(INSERT\s+INTO\s+chat_export_log\b|SELECT\b)/i', $sql, $sql);
+            $this->assertDoesNotMatchRegularExpression('/\b(UPDATE|DELETE|TRUNCATE|DROP|ALTER|REPLACE|RENAME)\b/i', $sql, $sql);
         }
+        $this->assertSame(3, $statements, 'the one INSERT and the log\'s two SELECTs');
     }
 }

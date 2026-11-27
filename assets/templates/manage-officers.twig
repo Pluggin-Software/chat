@@ -2,8 +2,8 @@
   Records officers (Chat::rout_manage_officers), for a Super User: who may
   export any conversation. Granted through the person picker
   (ajax_records_officer, decision=grant) and revoked from the list
-  (decision=revoke) by manage.js. Autoescaped; tabs, the picker,
-  search_box and list_html are built in PHP.
+  (decision=revoke) by manage.js; past officers below. Autoescaped; tabs,
+  the picker, the search boxes and the lists are built in PHP.
 #}
 <div class="chat-manage" data-chat-manage>
     {{ tabs }}
@@ -30,5 +30,12 @@
     <div class="es_list">
         {{ search_box|raw }}
         <div id="{{ list_target }}">{{ list_html|raw }}</div>
+    </div>
+
+    <h2 class="chat-manage-subtitle">Past officers</h2>
+    <p class="chat-manage-help">Revoking keeps the record of who held it, who granted it and who revoked it. Add someone again to make them an officer again.</p>
+    <div class="es_list">
+        {{ past_search_box|raw }}
+        <div id="{{ past_list_target }}">{{ past_list_html|raw }}</div>
     </div>
 </div>

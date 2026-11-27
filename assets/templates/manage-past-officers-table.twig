@@ -1,0 +1,38 @@
+{#
+  The Past officers fragment (Chat::past_officers_table): officers whose
+  grant was revoked, kept for the record. Drawn on page load and by every
+  search, sort and page (ajax_past_officers_table). Autoescaped.
+#}
+<p class="chat-manage-count">{{ controls.count|raw }}</p>
+
+{% if rows is empty %}
+    <p class="chat-manage-empty">
+        {% if filtered %}No past officer matches. Clear the search to see everyone.
+        {% else %}Nobody has been a records officer before.{% endif %}
+    </p>
+{% else %}
+{{ sortbar }}
+<table class="chat-manage-table">
+    <thead>
+    <tr>
+        {{ controls.th.name|raw }}
+        <th>Granted</th>
+        <th>Granted by</th>
+        {{ controls.th.revoked|raw }}
+        <th>Revoked by</th>
+    </tr>
+    </thead>
+    <tbody>
+    {% for r in rows %}
+        <tr>
+            <td data-label="Officer"><strong>{{ r.name }}</strong></td>
+            <td data-label="Granted">{{ r.granted }}</td>
+            <td data-label="Granted by">{{ r.granted_by }}</td>
+            <td data-label="Revoked">{{ r.revoked }}</td>
+            <td data-label="Revoked by">{{ r.revoked_by }}</td>
+        </tr>
+    {% endfor %}
+    </tbody>
+</table>
+{{ controls.pager|raw }}
+{% endif %}

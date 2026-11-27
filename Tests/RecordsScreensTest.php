@@ -18,8 +18,9 @@ use Tests\Support\Paths;
  * The records screens under m~/manage/ (Task 16): Records (the export
  * form, Records Officers only — a Super User who is not one is refused),
  * Log and Officers (Super Users), their handlers, and the chat page's
- * Export… dialog. The downloads themselves stream and exit; what decides
- * them is Exports (ExportsTest), and here only their refusals are reached.
+ * Export… dialog (a POST, submit_export). The downloads themselves stream
+ * and exit; what decides them is Exports (ExportsTest), and here only
+ * their refusals, and the forms they redraw, are reached.
  */
 final class RecordsScreensTest extends TestCase
 {
@@ -175,7 +176,9 @@ final class RecordsScreensTest extends TestCase
         $this->assertFalse($this->call('ajax_records_officer', ['user_id' => self::OFFICER, 'decision' => 'other'])['ok']);
 
         $this->assertTrue($this->call('ajax_records_officer', ['user_id' => self::OFFICER, 'decision' => 'revoke'])['ok']);
-        $this->assertSame(0, (int) $this->db->select('SELECT COUNT(*) AS n FROM chat_records_officers', [], true)['n']);
+        // revoked, not deleted: the row is the history
+        $this->assertSame(0, (int) $this->db->select('SELECT COUNT(*) AS n FROM chat_records_officers WHERE revoked_at IS NULL', [], true)['n']);
+        $this->assertSame(1, (int) $this->db->select('SELECT COUNT(*) AS n FROM chat_records_officers', [], true)['n']);
     }
 
     public function testTheConversationPickerIsForOfficersOnly(): void
@@ -212,56 +215,138 @@ final class RecordsScreensTest extends TestCase
         $this->assertSame([], $this->bells->added);
     }
 
-    public function testARefusedPageExportSaysWhyAndLogsNothing(): void
+    public function testARefusedPageExportSaysWhyLogsNothingAndRefillsTheDialog(): void
     {
         $dm = $this->dm();
         $this->actAs(43, [3]);
         $room = $this->room();
+        $day  = date('Y-m-d', time() - 3 * 86400);
 
         // a reader who does not moderate the room asks for the room export
-        $html = $this->chat->rout_export(['c' => $room, 'kind' => 'room', 'format' => 'csv'], []);
-        $this->assertStringContainsString(htmlspecialchars(Exports::NOT_MODERATOR, ENT_QUOTES), $html);
-        $this->assertStringContainsString('href="/chat"', $html);
-        $this->assertSame(400, $this->chat->response_status);
+        $this->assertFalse($this->chat->submit_export([], [
+            'conversation_id' => $room, 'kind' => 'room', 'from' => $day, 'to' => '', 'format' => 'pdf',
+        ]));
+        $this->assertStringContainsString(htmlspecialchars(Exports::NOT_MODERATOR, ENT_QUOTES), (string) ($this->core->message['error'] ?? ''));
 
-        // someone outside a DM asks for it
+        // the same request then draws that conversation, the dialog's values in boot
+        $boot = self::boot($this->chat->rout_c(['id' => $room], []));
+        $this->assertSame(
+            ['conversation_id' => $room, 'from' => $day, 'to' => '', 'format' => 'pdf', 'message' => Exports::NOT_MODERATOR],
+            $boot['export_retry']
+        );
+        $this->assertNull(self::boot($this->chat->rout_c(['id' => $room], []))['export_retry'], 'spent once read');
+
+        // someone outside a DM asks for it; an unknown kind is refused the same way
         $this->user(44, 'Cy', 'Young');
         $this->actAs(44, [3]);
-        $html = $this->chat->rout_export(['c' => $dm, 'kind' => 'personal', 'format' => 'csv'], []);
-        $this->assertStringContainsString(htmlspecialchars(Access::NOT_THERE, ENT_QUOTES), $html);
-        $this->assertSame(403, $this->chat->response_status);
-
-        // an unknown kind is refused the same way
+        $this->core->message = [];
+        $this->assertFalse($this->chat->submit_export([], ['conversation_id' => $dm, 'kind' => 'personal', 'format' => 'csv']));
+        $this->assertStringContainsString(htmlspecialchars(Access::NOT_THERE, ENT_QUOTES), (string) ($this->core->message['error'] ?? ''));
         $this->actAs(42, [3]);
-        $this->chat->rout_export(['c' => $dm, 'kind' => 'records', 'format' => 'csv'], []);
-        $this->assertSame(403, $this->chat->response_status);
+        $this->assertFalse($this->chat->submit_export([], ['conversation_id' => $dm, 'kind' => 'records', 'format' => 'csv']));
+
+        // a retry is only ever drawn into its own conversation
+        $this->assertNull(self::boot($this->chat->rout_c(['id' => $room], []))['export_retry']);
 
         $this->assertSame(0, $this->logCount());
+        $this->assertSame([], $this->bells->added);
     }
 
-    public function testSignedOutPageExportGetsTheSignInPrompt(): void
+    /** No page address writes the audit row: an export is a POST (submit_export) or nothing. */
+    public function testNoGetPageWritesTheLog(): void
     {
-        $_SESSION = ['db_hits' => 0];
-        $this->core->session = &$_SESSION;
-        // login_prompt()'s link form (see PageRenderTest's signed-out test)
-        $this->chat->post = ['action' => 'ajax'];
+        $dm = $this->dm();
+        $this->makeOfficer(42);
+        $this->actAs(42, [1, 2, self::ADMIN]);
+        $this->assertFalse(method_exists(Chat::class, 'rout_export'));
 
-        $html = (string) $this->chat->rout_export(['c' => 1, 'kind' => 'personal'], []);
-
-        $this->assertStringContainsString('Sign in', $html);
-        $this->assertStringNotContainsString('chat-manage-denied', $html);
-        $this->assertSame(0, $this->logCount());
+        $get = ['id' => $dm, 'c' => $dm, 'kind' => 'personal', 'format' => 'csv', 'conversation_id' => $dm, 'reason' => 'x'];
+        $routes = 0;
+        foreach ((new \ReflectionClass(Chat::class))->getMethods(\ReflectionMethod::IS_PUBLIC) as $method) {
+            $name = $method->getName();
+            // rout_file and rout_gif_preview stream and exit, and touch no log
+            if (!str_starts_with($name, 'rout_') || in_array($name, ['rout_file', 'rout_gif_preview'], true)) {
+                continue;
+            }
+            $routes++;
+            $this->chat->$name($get, []);
+            $this->assertSame(0, $this->logCount(), "{$name} wrote the export log");
+        }
+        $this->assertGreaterThan(5, $routes);
     }
 
-    /* ------------------------------------------------------- the chat page */
-
-    public function testTheChatPageOffersExportWithNoTokenInItsGetForm(): void
+    public function testTheExportDialogIsAPostFormCarryingItsToken(): void
     {
-        $html = $this->chat->rout_index([], []);
+        $dm   = $this->dm();
+        $html = $this->chat->rout_c(['id' => $dm], []);
 
         $this->assertStringContainsString('data-menu="export"', $html);
-        $this->assertSame(1, preg_match('/<form class="chat-dialog-box chat-export-form" method="get"[^>]*>(.*?)<\/form>/s', $html, $m));
-        $this->assertStringNotContainsString('csrf', $m[1]);
+        $this->assertSame(1, preg_match('/<form class="chat-dialog-box chat-export-form" method="post" action="([^"]*)">(.*?)<\/form>/s', $html, $m));
+        $this->assertSame('/chat/m~/c/' . $dm, $m[1]);
+        $this->assertStringContainsString("name='" . \estuaries\Csrf::FIELD . "'", $m[2]);
+        $this->assertStringContainsString('name="useclass" value="Chat"', $m[2]);
+        $this->assertStringContainsString('name="usemethod" value="submit_export"', $m[2]);
+
+        // reached only through PostRouter's handler path, which checks the token
+        $this->assertContains('submit_export', Chat::REQUEST_METHODS);
+        $this->assertFalse(defined(Chat::class . '::PUBLIC_READS'));
+    }
+
+    public function testARefusedRecordsSubmitRedrawsWhatWasPosted(): void
+    {
+        $dm = $this->dm();
+        $this->makeOfficer(self::OFFICER);
+        $this->actAs(self::OFFICER, [3]);
+        $later = date('Y-m-d', time() - 86400);
+        $early = date('Y-m-d', time() - 5 * 86400);
+
+        // the dates are backward
+        $this->assertFalse($this->chat->submit_records_export([], [
+            'conversation_id' => $dm, 'from' => $later, 'to' => $early, 'format' => 'pdf', 'reason' => 'Request <9>',
+        ]));
+        $this->assertStringContainsString(Exports::BACKWARD, (string) ($this->core->message['error'] ?? ''));
+
+        $html = $this->chat->rout_manage_records([], []);
+        $this->assertStringContainsString('value="' . $dm . '" class="chat-records-id"', $html);
+        $this->assertStringContainsString('Exporting: Direct message: Ada Lovelace and Ben Franklin', $html);
+        $this->assertStringContainsString('name="from" value="' . $later . '"', $html);
+        $this->assertStringContainsString('name="to" value="' . $early . '"', $html);
+        $this->assertStringContainsString('value="pdf" checked', $html);
+        $this->assertStringNotContainsString('value="csv" checked', $html);
+        $this->assertStringContainsString('Request &lt;9&gt;</textarea>', $html);
+        $this->assertDoesNotMatchRegularExpression('/name="notify" value="1" checked/', $html, 'unticked, as posted');
+
+        // spent: the next visit is a blank form, Tell participants ticked
+        $html = $this->chat->rout_manage_records([], []);
+        $this->assertStringContainsString('Nothing picked yet.', $html);
+        $this->assertMatchesRegularExpression('/name="notify" value="1" checked/', $html);
+        $this->assertSame(0, $this->logCount());
+    }
+
+    public function testTheOfficersScreenListsPastOfficers(): void
+    {
+        $this->actAs(self::SUPER, [1]);
+        $this->call('ajax_records_officer', ['user_id' => self::OFFICER, 'decision' => 'grant']);
+        $this->call('ajax_records_officer', ['user_id' => self::OFFICER, 'decision' => 'revoke']);
+
+        $html = $this->chat->rout_manage_officers([], []);
+
+        $this->assertStringContainsString('Nobody is a records officer yet.', $html);
+        $this->assertStringContainsString('Past officers', $html);
+        $this->assertStringContainsString('Rhea Cord', $html);
+        $this->assertStringContainsString('Sam Super', $html);
+        $this->assertStringContainsString('No past officer matches', $this->chat->ajax_past_officers_table([], ['q' => 'nobody']));
+
+        $this->actAs(42, [2, self::ADMIN]);
+        $this->assertStringContainsString(Chat::NO_ACCESS, $this->chat->ajax_past_officers_table([], []));
+    }
+
+    /** The JSON in the chat page's boot script. */
+    private static function boot(string $html): array
+    {
+        self::assertSame(1, preg_match('#<script type="application/json" id="chat-boot">(.*?)</script>#s', $html, $m));
+
+        return (array) json_decode(trim($m[1]), true);
     }
 
     /* ----------------------------------------------------------- templates */
@@ -270,7 +355,7 @@ final class RecordsScreensTest extends TestCase
     public static function templates(): array
     {
         $out = [];
-        foreach (['manage-records', 'manage-log', 'manage-log-table', 'manage-officers', 'manage-officers-table'] as $name) {
+        foreach (['manage-records', 'manage-log', 'manage-log-table', 'manage-officers', 'manage-officers-table', 'manage-past-officers-table'] as $name) {
             $out[$name] = [$name];
         }
 

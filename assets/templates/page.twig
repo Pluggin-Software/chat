@@ -172,9 +172,20 @@
         </div>
     </div>
 
-    {# a download link built by chat.js (rout_export, a GET): no token, which would land in the URL #}
+    {#
+      Export… (submit_export): a plain POST with its token, since it writes
+      the audit row, and its answer is the file. Posted to the open
+      conversation's page (chat.js sets the action and the two hidden
+      fields), so a refusal draws that conversation again with this dialog
+      refilled from boot.export_retry.
+    #}
     <div class="chat-export-dialog" role="dialog" aria-modal="true" aria-labelledby="chat-export-title" hidden>
-        <form class="chat-dialog-box chat-export-form" method="get" action="">
+        <form class="chat-dialog-box chat-export-form" method="post" action="{{ export_action }}">
+            {{ csrf_field }}
+            <input type="hidden" name="useclass" value="Chat">
+            <input type="hidden" name="usemethod" value="submit_export">
+            <input type="hidden" name="conversation_id" value="" class="chat-export-id">
+            <input type="hidden" name="kind" value="personal" class="chat-export-kind">
             <h2 id="chat-export-title" class="chat-dialog-title">Export this conversation</h2>
             <p class="chat-export-help"></p>
             <div class="chat-export-dates">

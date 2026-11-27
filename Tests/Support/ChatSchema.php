@@ -157,7 +157,9 @@ final class ChatSchema
             'CREATE TABLE chat_records_officers (
                 user_id INTEGER PRIMARY KEY,
                 granted_by INTEGER NOT NULL,
-                granted_at TEXT NOT NULL
+                granted_at TEXT NOT NULL,
+                revoked_at TEXT NULL,
+                revoked_by INTEGER NULL
             )',
         ];
     }

@@ -50,8 +50,8 @@ class Chat extends Modules implements ModulesInterface
         'ajax_report', 'ajax_member_remove', 'ajax_mute', 'ajax_unmute',
         'ajax_report_handle', 'ajax_members_list',
         'ajax_rooms_table', 'ajax_room_save', 'ajax_settings_save', 'ajax_reports_table', 'ajax_mutes_table',
-        'submit_records_export', 'ajax_records_conversations', 'ajax_records_officer',
-        'ajax_log_table', 'ajax_officers_table',
+        'submit_export', 'submit_records_export', 'ajax_records_conversations', 'ajax_records_officer',
+        'ajax_log_table', 'ajax_officers_table', 'ajax_past_officers_table',
     ];
 
     /** Poll interval (core_settings chat_poll_seconds), seconds. */
@@ -211,34 +211,42 @@ class Chat extends Modules implements ModulesInterface
     }
 
     /**
-     * /chat/m~/export?c={id}&kind=room|personal&from=&to=&format=csv|pdf:
-     * a room export (its moderators) or a personal one (anyone who can read
-     * the conversation), downloaded — the chat page's ⋯ menu, Export….
-     * A GET page address, not a posted handler (a file download cannot ride
-     * a JSON fetch), so it is NOT in REQUEST_METHODS: PostRouter never
-     * reaches it. Exports decides (readability first, then the role), writes
-     * the log row, then builds the file; the only thing this writes is that
-     * audit row. A refusal draws one plain line and a way back.
+     * The chat page's Export… dialog (a room export for its moderators, a
+     * personal one for anyone who can read the conversation): a plain POST
+     * with its CSRF token, not AJAX, so the answer can be the file, and
+     * never a GET, since it writes the audit row. Posted to the
+     * conversation's own page, so a refusal queues the reason as the page's
+     * message and returns false, and the page draws again with that
+     * conversation open and the dialog refilled (retry()); a download
+     * sends the file and exits. Exports decides: readability first, then
+     * the role, then the log row, then the file.
      */
-    public function rout_export($get = [], $post = [])
+    public function submit_export($get = [], $post = [])
     {
         if ($this->access()->me() < 1) {
-            return $this->login_prompt('Sign in to use chat.');
+            return $this->json_error(self::SIGNED_OUT, 401);
         }
 
-        $arg  = static fn(string $key): string => trim((string) ($get[$key] ?? $_GET[$key] ?? ''));
-        $id   = max(0, (int) $arg('c'));
-        $from = $arg('from') !== '' ? $arg('from') : null;
-        $to   = $arg('to') !== '' ? $arg('to') : null;
-        $fmt  = $arg('format') !== '' ? $arg('format') : 'csv';
+        $id     = max(0, (int) ($post['conversation_id'] ?? 0));
+        $kind   = (string) ($post['kind'] ?? '');
+        $from   = trim((string) ($post['from'] ?? ''));
+        $to     = trim((string) ($post['to'] ?? ''));
+        $format = (string) ($post['format'] ?? 'csv');
 
-        $result = match ($arg('kind')) {
-            'room'     => $this->exports()->room($id, $from, $to, $fmt),
-            'personal' => $this->exports()->personal($id, $from, $to, $fmt),
+        $result = match ($kind) {
+            'room'     => $this->exports()->room($id, $from !== '' ? $from : null, $to !== '' ? $to : null, $format),
+            'personal' => $this->exports()->personal($id, $from !== '' ? $from : null, $to !== '' ? $to : null, $format),
             default    => ['ok' => false, 'message' => Access::NOT_THERE],
         };
         if (!$result['ok']) {
-            return $this->export_refused((string) $result['message']);
+            $this->refused_submit('export', (string) $result['message'], [
+                'conversation_id' => $id,
+                'from'            => mb_substr($from, 0, 10),
+                'to'              => mb_substr($to, 0, 10),
+                'format'          => in_array($format, Exports::FORMATS, true) ? $format : 'csv',
+            ]);
+
+            return false;
         }
 
         Export::send($result['bytes'], $result['filename'], $result['mime']);
@@ -249,8 +257,9 @@ class Chat extends Modules implements ModulesInterface
      * with its CSRF token, not AJAX, so the answer can be the file. A
      * Records Officer only — never implied by roles 1 or 2 (Exports::records()
      * decides, and requires a reason). A refusal queues the reason as the
-     * page's message and returns, and the Records screen draws again under
-     * it; a download sends the file and exits.
+     * page's message and returns false, and the Records screen draws again
+     * under it with what was posted (retry()); a download sends the file
+     * and exits.
      */
     public function submit_records_export($get = [], $post = [])
     {
@@ -269,8 +278,15 @@ class Chat extends Modules implements ModulesInterface
             (string) ($post['notify'] ?? '') === '1'
         );
         if (!$result['ok']) {
-            $this->response_status = 400;
-            $this->core->set_message_error(htmlspecialchars((string) $result['message'], ENT_QUOTES, 'UTF-8'));
+            $format = (string) ($post['format'] ?? 'csv');
+            $this->refused_submit('records', (string) $result['message'], [
+                'conversation_id' => max(0, (int) ($post['conversation_id'] ?? 0)),
+                'from'            => mb_substr($from, 0, 10),
+                'to'              => mb_substr($to, 0, 10),
+                'format'          => in_array($format, Exports::FORMATS, true) ? $format : 'csv',
+                'reason'          => mb_substr((string) ($post['reason'] ?? ''), 0, Exports::REASON_MAX),
+                'notify'          => (string) ($post['notify'] ?? '') === '1',
+            ]);
 
             return false;
         }
@@ -1112,6 +1128,11 @@ class Chat extends Modules implements ModulesInterface
         return $this->manage_fragment('officers', (array) $post);
     }
 
+    public function ajax_past_officers_table($get = [], $post = [])
+    {
+        return $this->manage_fragment('past_officers', (array) $post);
+    }
+
     public function ajax_records_conversations($get = [], $post = [])
     {
         return $this->manage_records_conversations((array) $post);
@@ -1254,11 +1275,12 @@ class Chat extends Modules implements ModulesInterface
             'is_admin'         => $a->is_chat_admin(),
             'gifs_on'          => $this->gifs()->enabled(),
             'max_upload_mb'    => $this->max_upload_mb(),
+            // a refused Export… post, so the dialog opens again filled in
+            'export_retry'     => $this->export_retry($open_id),
             'links'            => [
                 'index'        => $index,
                 'conversation' => (string) ($this->links['c'] ?? rtrim($index, '/') . '/m~/c'),
                 'file'         => (string) ($this->links['file'] ?? rtrim($index, '/') . '/m~/file'),
-                'export'       => (string) ($this->links['export'] ?? rtrim($index, '/') . '/m~/export'),
                 'post'         => '/',
             ],
         ];
@@ -1269,7 +1291,22 @@ class Chat extends Modules implements ModulesInterface
             'can_create_rooms' => $boot['can_create_rooms'],
             // the Rooms screen with the room form open (rout_manage_rooms)
             'new_room_link'    => $this->manage_link('rooms') . '/new',
+            'export_action'    => $open_id > 0 ? $this->conversation_link($open_id) : $index,
         ]);
+    }
+
+    /**
+     * A refused Export… post's values for the conversation now drawn, with
+     * why, or null; spent once read. Any other conversation's are dropped.
+     */
+    private function export_retry(int $open_id): ?array
+    {
+        $retry = $this->retry('export');
+        if ($retry === null || $open_id < 1 || (int) ($retry['values']['conversation_id'] ?? 0) !== $open_id) {
+            return null;
+        }
+
+        return $retry['values'] + ['message' => $retry['message']];
     }
 
     /** The side list as the page shows it. */

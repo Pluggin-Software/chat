@@ -643,6 +643,12 @@
         }
         mainComposer.applyPostability(c);
         threadComposer.applyPostability(c);
+        // a refused Export… post drew this page again: open the dialog as it was
+        if (boot.export_retry && boot.export_retry.conversation_id === c.id) {
+            var retry = boot.export_retry;
+            boot.export_retry = null;
+            openExportDialog(c.id, retry);
+        }
     }
 
     function markOpenInList() {
@@ -2666,20 +2672,27 @@
 
     /**
      * Export…: a room's moderators export the room, everyone else a copy of
-     * a conversation they can read (rout_export decides either way). The
-     * file is a GET download (boot.links.export), so the page stays put
-     * while the browser saves it.
+     * a conversation they can read (submit_export decides either way). A
+     * plain POST to this conversation's page, carrying the form's CSRF
+     * token: the answer is the file, so the page stays put while the
+     * browser saves it. retry (boot.export_retry, a refused post's values
+     * and why) fills the dialog in again.
      */
-    function openExportDialog(cid) {
+    function openExportDialog(cid, retry) {
         var c = state.conv || {};
         var kind = c.kind === 'room' && c.can_moderate ? 'room' : 'personal';
-        el.exportDialog.setAttribute('data-conversation', String(cid));
-        el.exportDialog.setAttribute('data-kind', kind);
+        el.exportForm.setAttribute('action', conversationUrl(cid));
+        el.exportForm.querySelector('.chat-export-id').value = String(cid);
+        el.exportForm.querySelector('.chat-export-kind').value = kind;
         el.exportTitle.textContent = kind === 'room' ? 'Export this room' : 'Export this conversation';
         el.exportHelp.textContent = kind === 'room'
             ? 'Every message in the room, threads included. The export is logged.'
             : 'A copy for your own records, threads included. The export is logged.';
-        el.exportNote.textContent = '';
+        el.exportForm.querySelector('.chat-export-from').value = retry ? (retry.from || '') : '';
+        el.exportForm.querySelector('.chat-export-to').value = retry ? (retry.to || '') : '';
+        var format = (retry && retry.format === 'pdf') ? 'pdf' : 'csv';
+        el.exportForm.querySelector('input[name="format"][value="' + format + '"]').checked = true;
+        el.exportNote.textContent = retry ? (retry.message || '') : '';
         el.exportDialog.hidden = false;
         el.exportForm.querySelector('.chat-export-from').focus();
     }
@@ -2689,22 +2702,15 @@
     }
 
     el.exportForm.addEventListener('submit', function (e) {
-        e.preventDefault();
         var from = el.exportForm.querySelector('.chat-export-from').value;
         var to = el.exportForm.querySelector('.chat-export-to').value;
         if (from && to && from > to) {
+            e.preventDefault();
             el.exportNote.textContent = 'The start date is after the end date.';
             return;
         }
-        var format = el.exportForm.querySelector('input[name="format"]:checked');
-        var params = new URLSearchParams();
-        params.append('c', el.exportDialog.getAttribute('data-conversation') || '0');
-        params.append('kind', el.exportDialog.getAttribute('data-kind') || 'personal');
-        params.append('from', from);
-        params.append('to', to);
-        params.append('format', format ? format.value : 'csv');
-        closeExportDialog();
-        window.location.href = boot.links.export + '?' + params.toString();
+        // the browser posts the form and saves the answer; nothing to wait for here
+        setTimeout(closeExportDialog, 0);
     });
 
     el.exportCancel.addEventListener('click', closeExportDialog);

@@ -68,6 +68,7 @@ final class Exports
     public const BAD_FORMAT   = 'Pick CSV or PDF.';
     public const TOO_BIG_PDF  = "That's too many messages for a PDF. Pick a shorter date range, or CSV.";
     public const NOT_LOGGED   = "The export couldn't be logged, so it wasn't made. Try again.";
+    public const NOT_BUILT    = "The file couldn't be made. Try again, or pick CSV.";
     public const NO_ACCOUNT   = 'Pick a person with an open account.';
 
     /** The Log screen's sortable columns, and the SQL each sorts by. */
@@ -109,7 +110,7 @@ final class Exports
             return false;
         }
         $row = $this->core->db->select(
-            'SELECT user_id FROM chat_records_officers WHERE user_id = :u',
+            'SELECT user_id FROM chat_records_officers WHERE user_id = :u AND revoked_at IS NULL',
             ['u' => $user_id],
             true
         );
@@ -117,7 +118,13 @@ final class Exports
         return is_array($row) && $row !== [];
     }
 
-    /** @return array{ok:bool, message?:string} Super User only; granting twice is fine. */
+    /**
+     * Super User only; granting twice is fine. Someone revoked before is
+     * reactivated: their one row gets the new grant, and the revoke is
+     * cleared (the row keeps the latest grant and the latest revoke).
+     *
+     * @return array{ok:bool, message?:string}
+     */
     public function grant_officer(int $user_id): array
     {
         $me = $this->access->me();
@@ -131,45 +138,63 @@ final class Exports
             return ['ok' => true];
         }
 
-        $ok = $this->core->db->insert(
-            'INSERT INTO chat_records_officers (user_id, granted_by, granted_at) VALUES (:u, :by, :now)',
-            ['u' => $user_id, 'by' => $me, 'now' => self::now()]
-        );
+        $past = $this->core->db->select('SELECT user_id FROM chat_records_officers WHERE user_id = :u', ['u' => $user_id], true);
+        $ok   = (is_array($past) && $past !== [])
+            ? $this->core->db->update(
+                'UPDATE chat_records_officers SET granted_by = :by, granted_at = :now, revoked_at = NULL, revoked_by = NULL
+                 WHERE user_id = :u',
+                ['u' => $user_id, 'by' => $me, 'now' => self::now()]
+            )
+            : $this->core->db->insert(
+                'INSERT INTO chat_records_officers (user_id, granted_by, granted_at) VALUES (:u, :by, :now)',
+                ['u' => $user_id, 'by' => $me, 'now' => self::now()]
+            );
 
         return $ok ? ['ok' => true] : ['ok' => false, 'message' => "That couldn't be saved. Try again."];
     }
 
-    /** @return array{ok:bool, message?:string} Super User only. */
+    /**
+     * Super User only. The row stays, marked revoked (who and when), so the
+     * Officers screen can list past officers; revoking someone who is not
+     * an officer now is fine and changes nothing.
+     *
+     * @return array{ok:bool, message?:string}
+     */
     public function revoke_officer(int $user_id): array
     {
-        if ($this->access->me() < 1 || !$this->access->is_super_user()) {
+        $me = $this->access->me();
+        if ($me < 1 || !$this->access->is_super_user()) {
             return ['ok' => false, 'message' => self::NOT_SUPER];
         }
 
-        $ok = $this->core->db->delete(
-            'DELETE FROM chat_records_officers WHERE user_id = :u',
-            ['u' => max(0, $user_id)]
+        $ok = $this->core->db->update(
+            'UPDATE chat_records_officers SET revoked_at = :now, revoked_by = :by WHERE user_id = :u AND revoked_at IS NULL',
+            ['u' => max(0, $user_id), 'by' => $me, 'now' => self::now()]
         );
 
         return $ok ? ['ok' => true] : ['ok' => false, 'message' => "That couldn't be saved. Try again."];
     }
 
     /**
-     * The officers, named, with who granted each and when; [] for anyone
-     * but a Super User.
+     * The officers now (or, $past, the ones revoked), named, with who
+     * granted each and when, and for a past one who revoked it and when;
+     * [] for anyone but a Super User.
      *
-     * @return list<array{user_id:int, name:string, granted_by:string, granted_at:string}>
+     * @return list<array{user_id:int, name:string, granted_by:string, granted_at:string, revoked_by:string, revoked_at:string}>
      */
-    public function officers(): array
+    public function officers(bool $past = false): array
     {
         if (!$this->access->is_super_user()) {
             return [];
         }
 
         $rows = $this->core->db->select(
-            'SELECT user_id, granted_by, granted_at FROM chat_records_officers ORDER BY granted_at, user_id'
+            'SELECT user_id, granted_by, granted_at, revoked_by, revoked_at FROM chat_records_officers WHERE '
+            . ($past ? 'revoked_at IS NOT NULL ORDER BY revoked_at DESC, user_id' : 'revoked_at IS NULL ORDER BY granted_at, user_id')
         ) ?: [];
-        $names = Presenter::lookup_names($this->core, array_merge(array_column($rows, 'user_id'), array_column($rows, 'granted_by')));
+        $names = Presenter::lookup_names($this->core, array_merge(
+            array_column($rows, 'user_id'), array_column($rows, 'granted_by'), array_column($rows, 'revoked_by')
+        ));
 
         $out = [];
         foreach ($rows as $row) {
@@ -178,6 +203,8 @@ final class Exports
                 'name'       => $names[(int) $row['user_id']] ?? Presenter::NOBODY,
                 'granted_by' => $names[(int) $row['granted_by']] ?? Presenter::NOBODY,
                 'granted_at' => (string) $row['granted_at'],
+                'revoked_by' => $row['revoked_by'] !== null ? ($names[(int) $row['revoked_by']] ?? Presenter::NOBODY) : '',
+                'revoked_at' => (string) ($row['revoked_at'] ?? ''),
             ];
         }
 
@@ -185,7 +212,8 @@ final class Exports
     }
 
     /**
-     * Every open account not already an officer, "Last, First", for the
+     * Every open account not an officer now (a past one can be granted
+     * again), "Last, First", for the
      * grant picker (core's type-ahead select).
      *
      * @return array<int,string>
@@ -195,7 +223,7 @@ final class Exports
         $rows = $this->core->db->select(
             'SELECT u.user_id, u.user_first, u.user_last
              FROM users u JOIN user_registry r ON r.user_id = u.user_id
-             LEFT JOIN chat_records_officers o ON o.user_id = u.user_id
+             LEFT JOIN chat_records_officers o ON o.user_id = u.user_id AND o.revoked_at IS NULL
              WHERE r.active = 1 AND r.deleted = 0 AND o.user_id IS NULL
              ORDER BY u.user_last, u.user_first, u.user_id'
         ) ?: [];
@@ -275,9 +303,10 @@ final class Exports
     }
 
     /**
-     * Checks the dates and format, logs, tells the participants if asked,
-     * then builds the file — in that order, so nothing is built that the
-     * log does not hold.
+     * Checks the dates and format, logs, builds the file, then (if asked)
+     * tells the participants — in that order, so nothing is built that the
+     * log does not hold, and nobody is told of a file that was never made.
+     * `notified` records the "Tell participants" box as it was ticked.
      */
     private function export(string $kind, array $conv, ?string $from, ?string $to, string $format, string $reason = '', bool $notify = false): array
     {
@@ -301,18 +330,20 @@ final class Exports
         try {
             $logged = $this->core->db->insert(
                 'INSERT INTO chat_export_log (actor, kind, conversation_id, date_from, date_to, format, reason, notified, created_at)
-             VALUES (:actor, :kind, :c, :from, :to, :format, :reason, :notified, :now)',
-            [
-                'actor'    => $this->access->me(),
-                'kind'     => $kind,
-                'c'        => $id,
-                'from'     => $range['from'],
-                'to'       => $range['to'],
-                'format'   => $format,
-                'reason'   => $reason,
-                'notified' => $notify ? 1 : 0,
-                'now'      => self::now(),
-            ]
+                 VALUES (:actor, :kind, :c, :from, :to, :format, :reason, :notified, :now)',
+                [
+                    'actor'    => $this->access->me(),
+                    'kind'     => $kind,
+                    'c'        => $id,
+                    'from'     => $range['from'],
+                    'to'       => $range['to'],
+                    'format'   => $format,
+                    'reason'   => $reason,
+                    // what was asked for: written before the file (and so
+                    // before the bells, which follow a built file)
+                    'notified' => $notify ? 1 : 0,
+                    'now'      => self::now(),
+                ]
             );
         } catch (\Throwable) {
             $logged = false;
@@ -323,14 +354,29 @@ final class Exports
 
         $label = $this->labels([$conv])[$id] ?? 'A conversation';
 
+        // the participants hear of it only once there is a file; the log
+        // row (written above) records what was asked, built or not
+        try {
+            $file = $this->build($kind, $conv, $label, $range, $format, $reason);
+        } catch (\Throwable) {
+            return self::refuse(self::NOT_BUILT);
+        }
+
         if ($notify) {
             $this->notify_participants($conv, $label, $range);
         }
 
+        return ['ok' => true] + $file;
+    }
+
+    /** @return array{bytes:string, filename:string, mime:string} */
+    private function build(string $kind, array $conv, string $label, array $range, string $format, string $reason): array
+    {
+        $id   = (int) $conv['chat_conversations_id'];
         $base = 'chat ' . self::file_label($conv) . ' ' . date('Y-m-d');
 
         if ($format === 'csv') {
-            return ['ok' => true, 'bytes' => $this->csv($id, $range), 'filename' => Export::filename($base, 'csv'), 'mime' => self::CSV_MIME];
+            return ['bytes' => $this->csv($id, $range), 'filename' => Export::filename($base, 'csv'), 'mime' => self::CSV_MIME];
         }
 
         $meta = [
@@ -354,15 +400,14 @@ final class Exports
         }
 
         return [
-            'ok'       => true,
             'bytes'    => Export::to_pdf($label, self::pdf_rows($rows), $meta, ['css' => self::PDF_CSS]),
             'filename' => Export::filename($base, 'pdf'),
             'mime'     => Export::PDF_MIME,
         ];
     }
 
-    /** Elements only: clean_html() strips classes. */
-    private const PDF_CSS = 'th { text-align: left; background: #eef2f5; } td.when { white-space: nowrap; width: 22%; } td.from { width: 20%; }';
+    /** Element selectors only: clean_html() strips every class and id, so the columns are picked by position. */
+    private const PDF_CSS = 'th { text-align: left; background: #eef2f5; } td:first-child { white-space: nowrap; width: 22%; } td:first-child + td { width: 20%; }';
 
     /**
      * The PDF's body: one table row a message, every value escaped text
@@ -804,19 +849,26 @@ final class Exports
             }
         }
 
-        $from  = 'FROM chat_export_log l LEFT JOIN users u ON u.user_id = l.actor WHERE ' . implode(' AND ', $where);
-        $state = null;
-        $limit = '';
-        $order = 'l.created_at DESC, l.chat_export_log_id DESC';
+        // every statement naming the log is a whole INSERT or SELECT in
+        // one literal (ExportsTest::testOnlyExportsInsertsOrSelectsTheLog)
+        $filter = implode(' AND ', $where);
+        $state  = null;
+        $limit  = '';
+        $order  = 'l.created_at DESC, l.chat_export_log_id DESC';
         if ($list !== null) {
-            $total = (int) ($this->core->db->select('SELECT COUNT(*) AS n ' . $from, $params, true)['n'] ?? 0);
+            $total = (int) ($this->core->db->select(
+                'SELECT COUNT(*) AS n FROM chat_export_log l LEFT JOIN users u ON u.user_id = l.actor WHERE ' . $filter,
+                $params,
+                true
+            )['n'] ?? 0);
             $state = $list->state($src, $total);
             $order = Manage::order_by(self::LOG_SORT, $state['sort'], $state['dir'], 'l.chat_export_log_id');
             $limit = ' LIMIT ' . (int) $state['limit'] . ' OFFSET ' . (int) $state['offset'];
         }
 
         $rows = $this->core->db->select(
-            'SELECT l.*, u.user_first, u.user_last ' . $from . ' ORDER BY ' . $order . $limit,
+            'SELECT l.*, u.user_first, u.user_last FROM chat_export_log l LEFT JOIN users u ON u.user_id = l.actor WHERE '
+            . $filter . ' ORDER BY ' . $order . $limit,
             $params
         ) ?: [];
 

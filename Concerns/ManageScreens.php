@@ -244,7 +244,22 @@ trait ManageScreens
             return $this->manage_denied();
         }
 
+        // a refused submit draws the form again with what was posted
+        $retry  = $this->retry('records');
+        $values = ($retry['values'] ?? []) + [
+            'conversation_id' => 0, 'from' => '', 'to' => '', 'format' => 'csv', 'reason' => '', 'notify' => true,
+        ];
+        $picked = '';
+        $conv   = (int) $values['conversation_id'] > 0 ? $this->access()->conversation((int) $values['conversation_id']) : null;
+        if ($conv !== null) {
+            $picked = $this->exports()->labels([$conv])[(int) $conv['chat_conversations_id']] ?? '';
+        } else {
+            $values['conversation_id'] = 0;
+        }
+
         return $this->manage_render('manage-records', 'records', [
+            'values'       => $values,
+            'picked'       => $picked,
             'records_link' => $this->manage_link('records'),
             'reason_max'   => Exports::REASON_MAX,
             'pdf_max'      => Exports::PDF_MAX,
@@ -296,8 +311,12 @@ trait ManageScreens
         }
 
         $list = $this->officers_list();
+        $past = $this->past_officers_list();
 
         return $this->manage_render('manage-officers', 'officers', [
+            'past_search_box'  => $past->search_box(ListView::query([]), 'Search past officers'),
+            'past_list_target' => $past->target(),
+            'past_list_html'   => $this->past_officers_table([]),
             'picker'      => $this->forms()->type_ahead_select(
                 'Person', 'user_id', $this->exports()->officer_candidates(), [], 'chat-officer-user', true, 'Pick a person'
             ),
@@ -331,23 +350,31 @@ trait ManageScreens
         return $this->json(['ok' => true, 'redirect' => $this->manage_link('officers')]);
     }
 
-    /** rout_export's refusal: one plain line, a 400 or 403, and the way back. */
-    private function export_refused(string $message): string
+    /**
+     * A refused plain-POST submit (submit_export, submit_records_export):
+     * the reason queued as the page's message, and what was posted kept
+     * for the screen the same request draws next (retry()), so nobody
+     * types it again. In the session, because PostRouter's instance is not
+     * the one that draws the page; spent by the first read.
+     */
+    private function refused_submit(string $form, string $message, array $values): void
     {
-        $status = $message === Access::NOT_THERE ? 403 : 400;
-        $this->response_status = $status;
-        if (!headers_sent()) {
-            http_response_code($status);
-        }
-        $e = static fn(string $v): string => htmlspecialchars($v, ENT_QUOTES, 'UTF-8');
+        $this->core->set_message_error(htmlspecialchars($message, ENT_QUOTES, 'UTF-8'));
+        $this->core->session['chat_retry'] = ['form' => $form, 'message' => $message, 'values' => $values];
+    }
 
-        return '<div class="chat-manage"><p class="chat-manage-denied">' . $e($message) . '</p>'
-            . '<p><a class="chat-btn" href="' . $e((string) ($this->links['index'] ?? '/chat')) . '">'
-            . '<i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Back to chat</a></p></div>';
+    /** What refused_submit() kept for $form, once; null when nothing was (or it was another form's: dropped). */
+    private function retry(string $form): ?array
+    {
+        $kept = $this->core->session['chat_retry'] ?? null;
+        unset($this->core->session['chat_retry']);
+
+        return (is_array($kept) && ($kept['form'] ?? '') === $form) ? $kept : null;
     }
 
     /**
-     * One list fragment ($screen: rooms, reports, mutes, log, officers), for
+     * One list fragment ($screen: rooms, reports, mutes, log, officers,
+     * past_officers), for
      * search, sort and paging. Gates itself: PostRouter reaches the ajax_
      * wrapper by name.
      */
@@ -366,6 +393,7 @@ trait ManageScreens
             'mutes'    => $this->mutes_table($post),
             'log'      => $this->log_table($post),
             'officers' => $this->officers_table($post),
+            'past_officers' => $this->past_officers_table($post),
         };
     }
 
@@ -391,7 +419,7 @@ trait ManageScreens
             'settings', 'mutes' => $a->is_chat_admin(),
             'reports'           => $a->is_chat_admin() || $this->manage()->administered_ids() !== [],
             'records'           => $this->exports()->is_officer($a->me()),
-            'log', 'officers'   => $a->is_super_user(),
+            'log', 'officers', 'past_officers' => $a->is_super_user(),
             default             => false,
         };
     }
@@ -634,6 +662,49 @@ trait ManageScreens
             self::OFFICER_COLUMNS,
             'name', 'asc', 50, 'officers'
         );
+    }
+
+    /** The past officers list's columns: key => header label. */
+    private const PAST_OFFICER_COLUMNS = ['name' => 'Officer', 'revoked' => 'Revoked'];
+
+    private function past_officers_list(): ListView
+    {
+        return new ListView(
+            __CLASS__, 'ajax_past_officers_table', 'chat-manage-past-officers-list',
+            self::PAST_OFFICER_COLUMNS,
+            'revoked', 'desc', 50, 'past'
+        );
+    }
+
+    /** Officers whose grant was revoked: the row is kept (Exports::revoke_officer()), so their history is too. */
+    private function past_officers_table(array $src): string
+    {
+        $zone = $this->site_zone();
+        $rows = [];
+        foreach ($this->exports()->officers(true) as $o) {
+            $rows[] = $o + [
+                'granted' => $this->display_time($o['granted_at'], $zone, 'M j, Y'),
+                'revoked' => $this->display_time($o['revoked_at'], $zone, 'M j, Y'),
+            ];
+        }
+
+        $list   = $this->past_officers_list();
+        $window = $list->window(
+            $rows, $src,
+            static fn(array $r): array => [$r['name'], $r['granted_by'], $r['revoked_by']],
+            [
+                'name'    => static fn(array $r): string => mb_strtolower($r['name']),
+                'revoked' => static fn(array $r): string => $r['revoked_at'],
+            ],
+            'user_id'
+        );
+
+        return Templater::fill_template($this->module_path . '/assets/templates/manage-past-officers-table.twig', null, [
+            'rows'     => $window['rows'],
+            'controls' => $list->controls($window['state']),
+            'sortbar'  => $this->sortbar($list, $window['state'], self::PAST_OFFICER_COLUMNS),
+            'filtered' => Search::has_terms($window['state']['q']),
+        ]);
     }
 
     /** In memory (ListView::window()): a site has a handful of officers. */
