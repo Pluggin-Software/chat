@@ -259,6 +259,183 @@ final class Messages
         ];
     }
 
+    /**
+     * The author re-writes the body: re-sealed, re-tokened, mentions
+     * dropped and rebuilt from the edited text, edited_at and changed_at
+     * both stamped now. Only mentions the edit newly adds are notified
+     * (Notifier::message_edited) — editing is not sending it again.
+     *
+     * @return array{ok:bool, message?:string, id?:int}
+     */
+    public function edit(int $id, string $body): array
+    {
+        $me = $this->access->me();
+        if ($me === 0) {
+            return self::refuse('Sign in to edit messages');
+        }
+
+        $row = $this->core->db->select(
+            'SELECT * FROM chat_messages WHERE chat_messages_id = :id LIMIT 1',
+            ['id' => $id],
+            true
+        );
+        if (!is_array($row) || $row === [] || ($row['deleted_at'] ?? null) !== null) {
+            return self::refuse(Access::NOT_THERE);
+        }
+
+        $conv = $this->access->conversation((int) $row['conversation_id']);
+        if ($conv === null || !$this->access->can_read($conv)) {
+            return self::refuse(Access::NOT_THERE);
+        }
+
+        if ((int) $row['user_id'] !== $me) {
+            return self::refuse('You can only edit your own messages');
+        }
+
+        $body = trim($body);
+        if ($body === '') {
+            return self::refuse('Delete this message instead of emptying it');
+        }
+        if (mb_strlen($body) > self::MAX_BODY) {
+            return self::refuse('A message can be up to ' . number_format(self::MAX_BODY) . ' characters');
+        }
+
+        try {
+            $sealed = $this->sealer->seal($body);
+            $tokens = $this->sealer->tokens($this->presenter->mention_text($body));
+        } catch (\RuntimeException $e) {
+            return self::refuse($e->getMessage());
+        }
+
+        $conversation_id = (int) $row['conversation_id'];
+        $existing_mentions = array_map(
+            static fn(array $r): int => (int) $r['user_id'],
+            $this->core->db->select('SELECT user_id FROM chat_mentions WHERE message_id = :m', ['m' => $id]) ?: []
+        );
+        $mentions     = $this->mentions($conv, $body, $me);
+        $new_mentions = array_values(array_diff($mentions, $existing_mentions));
+
+        $now = date('Y-m-d H:i:s');
+        $db  = $this->core->db;
+
+        $db->begin_transaction();
+
+        $ok = $db->update(
+            'UPDATE chat_messages SET body = :body, edited_at = :now, changed_at = :now2 WHERE chat_messages_id = :id',
+            ['body' => $sealed, 'now' => $now, 'now2' => $now, 'id' => $id]
+        );
+
+        $ok = $ok && $db->delete('DELETE FROM chat_tokens WHERE message_id = :m', ['m' => $id]);
+        foreach ($tokens as $token) {
+            $ok = $ok && $db->insert(
+                'INSERT INTO chat_tokens (message_id, conversation_id, token) VALUES (:m, :c, :t)',
+                ['m' => $id, 'c' => $conversation_id, 't' => $token]
+            );
+        }
+
+        $ok = $ok && $db->delete('DELETE FROM chat_mentions WHERE message_id = :m', ['m' => $id]);
+        foreach ($mentions as $user_id) {
+            $ok = $ok && $db->insert(
+                'INSERT INTO chat_mentions (message_id, user_id) VALUES (:m, :u)',
+                ['m' => $id, 'u' => $user_id]
+            );
+        }
+
+        if (!$ok) {
+            $db->roll_back();
+
+            return self::refuse("Your edit couldn't be saved — try again");
+        }
+
+        $db->commit();
+
+        if ($new_mentions !== []) {
+            $this->notifier()->message_edited(
+                $conv,
+                ['chat_messages_id' => $id, 'conversation_id' => $conversation_id, 'user_id' => $me],
+                $body,
+                $new_mentions
+            );
+        }
+
+        return ['ok' => true, 'id' => $id];
+    }
+
+    /**
+     * The author, or someone who moderates the conversation, removes a
+     * message: the body is cleared, its tokens, mentions and reactions go,
+     * and (until Task 10 gives attachments their own removal through
+     * Attachments::delete_for_message()) its uploaded files' rows go too. A
+     * deleted thread reply gives its parent's reply_count back and bumps the
+     * parent's changed_at, so the open thread picks up the new count on its
+     * next poll.
+     *
+     * @return array{ok:bool, message?:string, id?:int}
+     */
+    public function delete(int $id): array
+    {
+        $me = $this->access->me();
+        if ($me === 0) {
+            return self::refuse('Sign in to use chat');
+        }
+
+        $row = $this->core->db->select(
+            'SELECT * FROM chat_messages WHERE chat_messages_id = :id LIMIT 1',
+            ['id' => $id],
+            true
+        );
+        if (!is_array($row) || $row === [] || ($row['deleted_at'] ?? null) !== null) {
+            return self::refuse(Access::NOT_THERE);
+        }
+
+        $conv = $this->access->conversation((int) $row['conversation_id']);
+        if ($conv === null || !$this->access->can_read($conv)) {
+            return self::refuse(Access::NOT_THERE);
+        }
+
+        $mine = (int) $row['user_id'] === $me;
+        if (!$mine && !$this->access->can_moderate($conv)) {
+            return self::refuse("You can't delete this message");
+        }
+
+        $now = date('Y-m-d H:i:s');
+        $db  = $this->core->db;
+
+        $db->begin_transaction();
+
+        $ok = $db->update(
+            "UPDATE chat_messages SET body = '', deleted_at = :now, changed_at = :now2, reaction_counts = NULL
+             WHERE chat_messages_id = :id",
+            ['now' => $now, 'now2' => $now, 'id' => $id]
+        );
+        $ok = $ok && $db->delete('DELETE FROM chat_tokens WHERE message_id = :m', ['m' => $id]);
+        $ok = $ok && $db->delete('DELETE FROM chat_mentions WHERE message_id = :m', ['m' => $id]);
+        $ok = $ok && $db->delete('DELETE FROM chat_reactions WHERE message_id = :m', ['m' => $id]);
+        // Task 10: Attachments::delete_for_message() also removes the files
+        // themselves; until then this is the whole cleanup.
+        $ok = $ok && $db->delete('DELETE FROM chat_attachments WHERE message_id = :m', ['m' => $id]);
+
+        $parent_id = (int) $row['parent_id'];
+        if ($parent_id > 0) {
+            $ok = $ok && $db->update(
+                'UPDATE chat_messages
+                 SET reply_count = CASE WHEN reply_count > 0 THEN reply_count - 1 ELSE 0 END, changed_at = :now
+                 WHERE chat_messages_id = :p',
+                ['now' => $now, 'p' => $parent_id]
+            );
+        }
+
+        if (!$ok) {
+            $db->roll_back();
+
+            return self::refuse("Your message couldn't be deleted — try again");
+        }
+
+        $db->commit();
+
+        return ['ok' => true, 'id' => $id];
+    }
+
     /** One presented message, or null if it is not there or I cannot read its conversation. */
     public function message(int $id): ?array
     {

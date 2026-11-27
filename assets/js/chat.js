@@ -52,8 +52,14 @@
         timer: null,
         polling: false,
         stopped: false,
-        pendingSeq: 0
+        pendingSeq: 0,
+        editing: 0        // the message id being edited, 0 for none
     };
+
+    // the last message object drawn for each id, so Edit can put the real
+    // body (already opened and mention-rendered) back in the composer
+    // without scraping it out of the DOM
+    var byId = {};
 
     var el = {
         rooms: root.querySelector('[data-list="rooms"]'),
@@ -346,6 +352,7 @@
         state.oldest = 0;
         state.hasEarlier = false;
         state.conv = null;
+        cancelEdit();
 
         var known = listEntry(cid);
         el.title.textContent = known ? known.name : el.title.textContent;
@@ -411,6 +418,7 @@
         state.conv = null;
         state.after = 0;
         state.since = '';
+        cancelEdit();
         root.classList.remove('chat--open');
         el.title.textContent = '';
         el.topic.textContent = '';
@@ -541,11 +549,16 @@
 
     /** A message as DOM nodes, every value from the server set as text. */
     function messageNode(m) {
+        if (m.id) {
+            byId[m.id] = m;
+        }
+
         var li = document.createElement('li');
         li.className = 'chat-msg' + (m.user_id === boot.me ? ' chat-msg--mine' : '');
         li.setAttribute('data-message-id', String(m.id));
         li.setAttribute('data-user', String(m.user_id));
         li.setAttribute('data-created', m.created || '');
+        li.setAttribute('data-name', m.name || '');
 
         var head = document.createElement('div');
         head.className = 'chat-msg-head';
@@ -558,6 +571,9 @@
         when.dateTime = m.created || '';
         when.textContent = timeLabel(m.created);
         head.appendChild(when);
+        if (m.id && !m.deleted) {
+            head.appendChild(messageMenu(m));
+        }
         li.appendChild(head);
 
         var body = document.createElement('div');
@@ -584,6 +600,267 @@
         }
 
         return li;
+    }
+
+    /**
+     * The per-message ⋯ menu: Edit and Delete on my own messages, Delete
+     * for a moderator on anyone's, and Block on someone else's — never
+     * window.confirm(), a small inline bar asks instead (confirmOnMessage()).
+     */
+    function messageMenu(m) {
+        var mine = m.user_id === boot.me;
+        var canModerate = !!(state.conv && state.conv.can_moderate);
+
+        var wrap = document.createElement('div');
+        wrap.className = 'chat-msg-menu';
+
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'chat-icon-btn chat-msg-menu-btn';
+        btn.title = 'More';
+        btn.setAttribute('aria-label', 'More');
+        btn.setAttribute('aria-haspopup', 'true');
+        btn.setAttribute('aria-expanded', 'false');
+        var icon = document.createElement('i');
+        icon.className = 'fa-solid fa-ellipsis';
+        icon.setAttribute('aria-hidden', 'true');
+        btn.appendChild(icon);
+        wrap.appendChild(btn);
+
+        var items = document.createElement('ul');
+        items.className = 'chat-msg-menu-items';
+        items.setAttribute('role', 'menu');
+        items.hidden = true;
+
+        if (mine) {
+            items.appendChild(msgMenuItem('edit', 'Edit'));
+        }
+        if (mine || canModerate) {
+            items.appendChild(msgMenuItem('delete', 'Delete'));
+        }
+        if (!mine) {
+            items.appendChild(msgMenuItem('block', 'Block ' + (m.name || 'this person')));
+        }
+        wrap.appendChild(items);
+
+        btn.addEventListener('click', function (e) {
+            e.stopPropagation();
+            var opening = items.hidden;
+            closeAllMsgMenus();
+            items.hidden = !opening;
+            btn.setAttribute('aria-expanded', opening ? 'true' : 'false');
+        });
+
+        return wrap;
+    }
+
+    function msgMenuItem(action, label) {
+        var li = document.createElement('li');
+        li.setAttribute('role', 'none');
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.setAttribute('role', 'menuitem');
+        b.setAttribute('data-msg-action', action);
+        b.textContent = label;
+        li.appendChild(b);
+        return li;
+    }
+
+    function closeAllMsgMenus() {
+        Array.prototype.forEach.call(el.messages.querySelectorAll('.chat-msg-menu-items'), function (ul) {
+            ul.hidden = true;
+        });
+        Array.prototype.forEach.call(el.messages.querySelectorAll('.chat-msg-menu-btn'), function (b) {
+            b.setAttribute('aria-expanded', 'false');
+        });
+    }
+
+    document.addEventListener('click', function (e) {
+        if (!e.target.closest('.chat-msg-menu')) {
+            closeAllMsgMenus();
+        }
+    });
+
+    el.messages.addEventListener('click', function (e) {
+        var action = e.target.closest('[data-msg-action]');
+        if (!action) {
+            return;
+        }
+        e.stopPropagation();
+        var li = action.closest('.chat-msg');
+        var mid = parseInt(li.getAttribute('data-message-id'), 10);
+        var uid = parseInt(li.getAttribute('data-user'), 10);
+        var name = li.getAttribute('data-name') || 'this person';
+        closeAllMsgMenus();
+
+        var kind = action.getAttribute('data-msg-action');
+        if (kind === 'edit') {
+            startEdit(mid);
+        } else if (kind === 'delete') {
+            confirmOnMessage(li, 'Delete this message?', 'Delete', function () {
+                deleteMessage(mid);
+            });
+        } else if (kind === 'block') {
+            confirmOnMessage(li, 'Block ' + name + '? They will not be able to message you.', 'Block', function () {
+                blockPerson(uid, name, action);
+            });
+        } else if (kind === 'unblock') {
+            unblockPerson(uid, name, action);
+        }
+    });
+
+    /** A small bar in the message itself, never window.confirm(). */
+    function confirmOnMessage(li, text, actionLabel, onConfirm) {
+        Array.prototype.forEach.call(el.messages.querySelectorAll('.chat-msg-confirm'), function (bar) {
+            bar.remove();
+        });
+
+        var bar = document.createElement('div');
+        bar.className = 'chat-msg-confirm';
+        var span = document.createElement('span');
+        span.textContent = text;
+        bar.appendChild(span);
+        var yes = document.createElement('button');
+        yes.type = 'button';
+        yes.className = 'chat-link-btn chat-msg-confirm-yes';
+        yes.textContent = actionLabel;
+        bar.appendChild(yes);
+        var no = document.createElement('button');
+        no.type = 'button';
+        no.className = 'chat-link-btn chat-msg-confirm-no';
+        no.textContent = 'Cancel';
+        bar.appendChild(no);
+
+        yes.addEventListener('click', function (e) {
+            e.stopPropagation();
+            bar.remove();
+            onConfirm();
+        });
+        no.addEventListener('click', function (e) {
+            e.stopPropagation();
+            bar.remove();
+        });
+
+        li.appendChild(bar);
+    }
+
+    /* ----------------------------------------------------- edit / delete */
+
+    function startEdit(mid) {
+        var m = byId[mid];
+        if (!m || el.body.disabled) {
+            return;
+        }
+        state.editing = mid;
+        el.body.value = m.body;
+        autosize();
+        el.body.focus();
+        el.send.textContent = 'Save';
+        el.note.textContent = 'Editing — Esc to cancel';
+    }
+
+    function cancelEdit() {
+        if (!state.editing) {
+            return;
+        }
+        state.editing = 0;
+        el.body.value = '';
+        autosize();
+        el.send.textContent = 'Send';
+        el.note.textContent = '';
+    }
+
+    function saveEdit() {
+        var mid = state.editing;
+        var text = el.body.value;
+        el.send.disabled = true;
+
+        call('ajax_edit', {message_id: mid, body: text})
+            .done(function (r) {
+                if (r.message) {
+                    var existing = findMessage(r.message.id);
+                    if (existing) {
+                        existing.replaceWith(messageNode(r.message));
+                        regroup();
+                    }
+                }
+                cancelEdit();
+            })
+            .fail(function (xhr) {
+                if (xhr.status === 401) {
+                    signedOut();
+                    return;
+                }
+                el.note.textContent = refusal(xhr, "Your edit couldn't be saved — try again");
+            })
+            .always(function () {
+                el.send.disabled = false;
+            });
+    }
+
+    function deleteMessage(mid) {
+        if (state.editing === mid) {
+            cancelEdit();
+        }
+        call('ajax_delete', {message_id: mid})
+            .done(function (r) {
+                if (r.message) {
+                    var existing = findMessage(mid);
+                    if (existing) {
+                        existing.replaceWith(messageNode(r.message));
+                        regroup();
+                    }
+                }
+            })
+            .fail(function (xhr) {
+                if (xhr.status === 401) {
+                    signedOut();
+                    return;
+                }
+                setStatus(refusal(xhr, "That message couldn't be deleted"));
+                setTimeout(function () { setStatus(''); }, 4000);
+            });
+    }
+
+    /** button is this message's Block menu item, flipped to Unblock on success (click again to undo). */
+    function blockPerson(uid, name, button) {
+        call('ajax_block', {user_id: uid})
+            .done(function () {
+                if (button && button.isConnected) {
+                    button.setAttribute('data-msg-action', 'unblock');
+                    button.textContent = 'Unblock ' + name;
+                }
+                setStatus(name + ' is blocked.');
+                setTimeout(function () { setStatus(''); }, 4000);
+            })
+            .fail(function (xhr) {
+                if (xhr.status === 401) {
+                    signedOut();
+                    return;
+                }
+                setStatus(refusal(xhr, "That person couldn't be blocked"));
+                setTimeout(function () { setStatus(''); }, 4000);
+            });
+    }
+
+    function unblockPerson(uid, name, button) {
+        call('ajax_unblock', {user_id: uid})
+            .done(function () {
+                if (button && button.isConnected) {
+                    button.setAttribute('data-msg-action', 'block');
+                    button.textContent = 'Block ' + name;
+                }
+                setStatus(name + ' is unblocked.');
+                setTimeout(function () { setStatus(''); }, 4000);
+            })
+            .fail(function (xhr) {
+                if (xhr.status === 401) {
+                    signedOut();
+                    return;
+                }
+                setStatus(refusal(xhr, "That person couldn't be unblocked"));
+                setTimeout(function () { setStatus(''); }, 4000);
+            });
     }
 
     /** What I just typed, shown at once until the server answers. */
@@ -747,7 +1024,10 @@
     });
 
     el.body.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        if (e.key === 'Escape' && state.editing) {
+            e.preventDefault();
+            cancelEdit();
+        } else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
             e.preventDefault();
             send();
         }
@@ -763,6 +1043,10 @@
     function send() {
         var text = el.body.value;
         if (!state.open || el.body.disabled || text.trim() === '') {
+            return;
+        }
+        if (state.editing) {
+            saveEdit();
             return;
         }
         var cid = state.open;

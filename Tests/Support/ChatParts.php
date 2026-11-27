@@ -6,6 +6,7 @@ namespace estuaries_modules\Chat\Tests\Support;
 use estuaries_modules\Chat\Access;
 use estuaries_modules\Chat\Conversations;
 use estuaries_modules\Chat\Messages;
+use estuaries_modules\Chat\Moderation;
 use estuaries_modules\Chat\Notifier;
 use estuaries_modules\Chat\Sealer;
 use Tests\Support\MemoryFlood;
@@ -54,6 +55,11 @@ trait ChatParts
     protected function notifier(): Notifier
     {
         return new Notifier($this->core, $this->access(), '/chat', $this->bells);
+    }
+
+    protected function moderation(): Moderation
+    {
+        return new Moderation($this->core, $this->access());
     }
 
     protected function messages(): Messages

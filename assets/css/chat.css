@@ -395,6 +395,74 @@
     margin-bottom: 2px;
 }
 
+.chat-msg-menu {
+    position: relative;
+    margin-left: auto;
+}
+
+.chat-msg-menu .chat-msg-menu-btn {
+    width: 28px;
+    height: 28px;
+    font-size: 0.85rem;
+    opacity: 0;
+}
+
+.chat-msg:hover .chat-msg-menu-btn,
+.chat-msg-menu-btn[aria-expanded="true"],
+.chat-msg:focus-within .chat-msg-menu-btn {
+    opacity: 1;
+}
+
+.chat-msg-menu-items {
+    position: absolute;
+    right: 0;
+    top: 30px;
+    z-index: 5;
+    min-width: 170px;
+    margin: 0;
+    padding: 6px 0;
+    list-style: none;
+    border: 1px solid var(--chat-line);
+    border-radius: 8px;
+    background: var(--chat-card);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.1);
+}
+
+.chat-msg-menu-items button {
+    display: block;
+    width: 100%;
+    padding: 8px 16px;
+    border: 0;
+    background: none;
+    color: var(--chat-ink);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.chat-msg-menu-items button:hover {
+    background: var(--chat-tint);
+}
+
+.chat-msg-confirm {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 6px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    background: var(--chat-ground);
+    font-size: 0.88em;
+}
+
+.chat-msg-confirm span {
+    color: var(--chat-muted);
+}
+
+.chat-msg-confirm-yes {
+    color: var(--chat-danger);
+}
+
 .chat-msg-name {
     font-weight: 600;
 }

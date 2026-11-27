@@ -104,10 +104,57 @@ final class Notifier
             $recipients[$id] = $reason;
         }
 
+        $this->notify($conv, $sender, $conversation_id, $plain_body, $recipients);
+    }
+
+    /**
+     * An edit does not ring a conversation again (it is not a new message
+     * to every DM/group member, and not a new thread reply) — only the
+     * @mentions it newly added, already filtered to people who can read.
+     *
+     * @param array $conv         the chat_conversations row
+     * @param array $message      at least chat_messages_id, user_id
+     * @param string $plain_body  the edited body as typed (mention tokens included)
+     * @param list<int> $new_mentioned_ids
+     */
+    public function message_edited(array $conv, array $message, string $plain_body, array $new_mentioned_ids): void
+    {
+        $conversation_id = (int) ($conv['chat_conversations_id'] ?? 0);
+        $sender          = (int) ($message['user_id'] ?? 0);
+
+        if ($conversation_id === 0 || $sender === 0 || $new_mentioned_ids === []) {
+            return;
+        }
+
+        $blockers = $this->blocker_ids($sender);
+
+        $recipients = [];
+        foreach (array_unique(array_map('intval', $new_mentioned_ids)) as $id) {
+            if ($id <= 0 || $id === $sender || in_array($id, $blockers, true)) {
+                continue;
+            }
+            if (!$this->access->user_can_read($conv, $id)) {
+                continue;
+            }
+            $recipients[$id] = 'mention';
+        }
+
+        $this->notify($conv, $sender, $conversation_id, $plain_body, $recipients);
+    }
+
+    /**
+     * The actual bell, shared by message_sent() and message_edited(): one
+     * notification per recipient, same content/link/place for all of them.
+     *
+     * @param array<int,string> $recipients id => reason ('direct'|'thread'|'mention')
+     */
+    private function notify(array $conv, int $sender, int $conversation_id, string $plain_body, array $recipients): void
+    {
         if ($recipients === []) {
             return;
         }
 
+        $kind        = (string) ($conv['kind'] ?? '');
         $sender_name = Presenter::lookup_names($this->core, [$sender])[$sender] ?? Presenter::NOBODY;
         $mentioned   = Presenter::mention_ids($plain_body);
         $text        = $mentioned === []

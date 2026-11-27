@@ -40,6 +40,7 @@ class Chat extends Modules implements ModulesInterface
         'ajax_bootstrap', 'ajax_open', 'ajax_history', 'ajax_poll', 'ajax_send',
         'ajax_people', 'ajax_start', 'ajax_leave', 'ajax_mute_conversation',
         'ajax_mark_read', 'ajax_browse_rooms', 'ajax_rejoin', 'widget',
+        'ajax_edit', 'ajax_delete', 'ajax_block', 'ajax_unblock',
     ];
 
     /** Poll interval (core_settings chat_poll_seconds), seconds. */
@@ -385,6 +386,67 @@ class Chat extends Modules implements ModulesInterface
         }
 
         $this->conversations()->mark_read($id, max(0, (int) ($post['up_to_id'] ?? 0)));
+
+        return $this->json(['ok' => true]);
+    }
+
+    /** The author rewrites their own message. */
+    public function ajax_edit($get = [], $post = [])
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        $id     = (int) ($post['message_id'] ?? 0);
+        $result = $this->messages()->edit($id, (string) ($post['body'] ?? ''));
+        if (!$result['ok']) {
+            return $this->json_error($result['message'], $result['message'] === Access::NOT_THERE ? 403 : 400);
+        }
+
+        return $this->json(['ok' => true, 'message' => $this->messages()->message($id)]);
+    }
+
+    /** The author, or someone who moderates the conversation, removes a message. */
+    public function ajax_delete($get = [], $post = [])
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        $id     = (int) ($post['message_id'] ?? 0);
+        $result = $this->messages()->delete($id);
+        if (!$result['ok']) {
+            return $this->json_error($result['message'], $result['message'] === Access::NOT_THERE ? 403 : 400);
+        }
+
+        return $this->json(['ok' => true, 'message' => $this->messages()->message($id)]);
+    }
+
+    /** Refuses their DMs both ways from now on, hides them from ajax_people, and stops their bells to me. */
+    public function ajax_block($get = [], $post = [])
+    {
+        $a = $this->access();
+        if ($a->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        $other = (int) ($post['user_id'] ?? 0);
+        if ($other < 1 || $other === $a->me()) {
+            return $this->json_error("That person can't be blocked", 400);
+        }
+
+        $this->moderation()->block($other);
+
+        return $this->json(['ok' => true]);
+    }
+
+    public function ajax_unblock($get = [], $post = [])
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        $this->moderation()->unblock((int) ($post['user_id'] ?? 0));
 
         return $this->json(['ok' => true]);
     }
@@ -777,6 +839,11 @@ class Chat extends Modules implements ModulesInterface
     private function notifier(): Notifier
     {
         return $this->part('notifier', fn() => new Notifier($this->core, $this->access(), (string) ($this->links['index'] ?? '/chat'), $this->bells()));
+    }
+
+    private function moderation(): Moderation
+    {
+        return $this->part('moderation', fn() => new Moderation($this->core, $this->access()));
     }
 
     private function flood(): Flood
