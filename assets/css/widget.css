@@ -1,0 +1,33 @@
+/*
+ * The Chat dashboard widget (Chat 1.0.0). Linked from widget.twig: the
+ * dashboard loads no module's stylesheet. Colors are written out (the
+ * default theme's palette, matching Today's widget) because the dashboard
+ * has no tokens for them.
+ */
+
+.cw-widget { color: #12313B; }
+
+.cw-widget .cw-list { list-style: none; margin: 0; padding: 0; border: 1px solid #D5E3E7; border-radius: 10px; background: #FFFFFF; overflow: hidden; }
+.cw-widget .cw-row { border-bottom: 1px solid #EAF1F3; }
+.cw-widget .cw-row:last-child { border-bottom: 0; }
+.cw-widget .cw-row-link { display: flex; align-items: flex-start; gap: 8px; padding: 8px 12px; text-decoration: none; color: inherit; }
+.cw-widget .cw-row-link:hover { background: #F5F9FA; }
+
+.cw-widget .cw-marker { flex: 0 0 auto; width: 8px; height: 8px; margin-top: 5px; border-radius: 50%; background: #105460; }
+
+.cw-widget .cw-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.cw-widget .cw-name { font-weight: 700; font-size: 13.5px; overflow-wrap: anywhere; }
+.cw-widget .cw-preview { font-size: 12.5px; color: #4A626A; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.cw-widget .cw-side { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.cw-widget .cw-time { font-size: 11.5px; color: #4A626A; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cw-widget .cw-unread { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 9px; background: #105460; color: #FFFFFF; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; }
+
+.cw-widget .cw-recent { list-style: none; margin: 8px 0 0; padding: 0; font-size: 12.5px; }
+.cw-widget .cw-recent li { margin-top: 2px; }
+.cw-widget .cw-recent a { color: #105460; font-weight: 600; text-decoration: none; }
+.cw-widget .cw-recent a:hover { text-decoration: underline; }
+
+@media (max-width: 480px) {
+    .cw-widget .cw-row-link { gap: 6px; }
+}

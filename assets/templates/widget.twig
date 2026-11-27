@@ -1,0 +1,46 @@
+{# Chat's dashboard widget (Chat 1.0.0): up to WIDGET_ROWS unread
+   conversations, newest first. Wears the Dashboard's frame (CLAUDE.md, "A
+   widget wears the Dashboard's frame"): dw-body, dw-head with
+   dw-title/dw-icon/dw-count, one dw-action, dw-empty for nothing unread.
+   Links its own widget.css, because the dashboard loads no module's
+   stylesheet. Autoescaped (config.php): every row value here is plain
+   text, including a message preview — a body is never |raw. #}
+<link rel="stylesheet" href="{{ css }}">
+<section class="cw-widget dw-body">
+    <header class="dw-head">
+        <h2 class="dw-title"><span class="dw-icon" aria-hidden="true"><i class="fa-solid fa-comments"></i></span>Chat</h2>
+        {% if count > 0 %}<span class="dw-count" aria-label="{{ count }} unread {{ count == 1 ? 'conversation' : 'conversations' }}">{{ count }}</span>{% endif %}
+        <div class="dw-actions">
+            <a class="dw-action" href="{{ index_link }}">Open chat</a>
+        </div>
+    </header>
+
+    {% if rows is not empty %}
+        <ol class="cw-list">
+            {% for r in rows %}
+                <li class="cw-row">
+                    <a class="cw-row-link" href="{{ r.link }}">
+                        {% if r.marked %}<span class="cw-marker" title="Direct message or mention" aria-hidden="true"></span>{% endif %}
+                        <span class="cw-main">
+                            <span class="cw-name">{{ r.name }}</span>
+                            <span class="cw-preview">{{ r.preview }}</span>
+                        </span>
+                        <span class="cw-side">
+                            <span class="cw-time">{{ r.time }}</span>
+                            <span class="cw-unread">{{ r.unread }}</span>
+                        </span>
+                    </a>
+                </li>
+            {% endfor %}
+        </ol>
+    {% else %}
+        <p class="dw-empty">You're all caught up</p>
+        {% if recent is not empty %}
+            <ul class="cw-recent">
+                {% for r in recent %}
+                    <li><a href="{{ r.link }}">{{ r.name }}</a></li>
+                {% endfor %}
+            </ul>
+        {% endif %}
+    {% endif %}
+</section>

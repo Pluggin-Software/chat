@@ -53,7 +53,9 @@ final class RequestSurfaceTest extends TestCase
         $handlers = [];
         foreach ((new ReflectionClass(Chat::class))->getMethods(ReflectionMethod::IS_PUBLIC) as $method) {
             $name = $method->getName();
-            if (preg_match('/^(ajax_|submit_|save_)/', $name) === 1 || $name === 'rout_file') {
+            // 'widget' names no convention prefix (it's the Dashboard's batch
+            // call, named by config.php's own widget.method, same as Today).
+            if (preg_match('/^(ajax_|submit_|save_)/', $name) === 1 || in_array($name, ['rout_file', 'widget'], true)) {
                 $handlers[] = $name;
             }
         }
@@ -87,7 +89,8 @@ final class RequestSurfaceTest extends TestCase
         preg_match_all("/\\bcall\\('(\\w+)'/", $js, $m);
         $named = array_values(array_unique($m[1]));
         sort($named);
-        $declared = Chat::REQUEST_METHODS;
+        // 'widget' is the Dashboard's own batch call; chat.js never posts it.
+        $declared = array_values(array_diff(Chat::REQUEST_METHODS, ['widget']));
         sort($declared);
 
         $this->assertSame($declared, $named);
@@ -96,10 +99,19 @@ final class RequestSurfaceTest extends TestCase
         $this->assertMatchesRegularExpression('/\bglobal:\s*false\b/', $js, 'chat.js lets core redirect a 401');
     }
 
-    /** @return array<string, array{string}> */
+    /**
+     * Every JSON handler. 'widget' is left out: it answers a signed-out or
+     * Guest caller with '' and no status change (Today's own convention),
+     * never the ajax_* refusal shape this sweep asserts — WidgetTest covers
+     * its own refusal.
+     *
+     * @return array<string, array{string}>
+     */
     public static function handlers(): array
     {
-        return array_combine(Chat::REQUEST_METHODS, array_map(static fn(string $m): array => [$m], Chat::REQUEST_METHODS));
+        $methods = array_values(array_diff(Chat::REQUEST_METHODS, ['widget']));
+
+        return array_combine($methods, array_map(static fn(string $m): array => [$m], $methods));
     }
 
     #[DataProvider('handlers')]

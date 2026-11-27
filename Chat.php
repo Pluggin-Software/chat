@@ -3,6 +3,8 @@ declare(strict_types=0);
 
 namespace estuaries_modules\Chat;
 
+use DateTimeImmutable;
+use DateTimeZone;
 use estuaries\Core;
 use estuaries\CoreNotifications;
 use estuaries\Flood;
@@ -37,7 +39,7 @@ class Chat extends Modules implements ModulesInterface
     public const REQUEST_METHODS = [
         'ajax_bootstrap', 'ajax_open', 'ajax_history', 'ajax_poll', 'ajax_send',
         'ajax_people', 'ajax_start', 'ajax_leave', 'ajax_mute_conversation',
-        'ajax_mark_read', 'ajax_browse_rooms', 'ajax_rejoin',
+        'ajax_mark_read', 'ajax_browse_rooms', 'ajax_rejoin', 'widget',
     ];
 
     /** Poll interval (core_settings chat_poll_seconds), seconds. */
@@ -53,6 +55,11 @@ class Chat extends Modules implements ModulesInterface
 
     /** Rows read to find PEOPLE_LIMIT the DM rule allows. */
     private const PEOPLE_SCAN = 60;
+
+    /** The dashboard widget: unread rows shown at most, previewed characters, and recent rows when nothing is unread. */
+    public const WIDGET_ROWS    = 5;
+    public const WIDGET_RECENT  = 2;
+    public const PREVIEW_CHARS  = 60;
 
     private const SIGNED_OUT = 'Sign in to use chat.';
 
@@ -394,6 +401,79 @@ class Chat extends Modules implements ModulesInterface
         return '';
     }
 
+    /* ----------------------------------------------------------- widget */
+
+    /**
+     * The Dashboard tile (`config.php`'s `widget`): up to WIDGET_ROWS
+     * conversations with unread messages, newest first, each with its
+     * latest message opened and previewed, a DM/mention marker, and a link
+     * into the conversation. Nothing unread shows the empty state plus the
+     * WIDGET_RECENT most recently active conversations, linked. '' for
+     * anyone signed out or a Guest (Access::me() answers 0 for both).
+     */
+    public function widget($get = [], $post = [])
+    {
+        $a = $this->access();
+        if ($a->me() < 1) {
+            return '';
+        }
+
+        $rows = $this->conversations()->list_for_me();
+        usort($rows, static fn(array $x, array $y): int => (int) $y['last_message_id'] <=> (int) $x['last_message_id']);
+
+        $unread = array_values(array_filter($rows, static fn(array $r): bool => (int) $r['unread'] > 0));
+        $top    = array_slice($unread, 0, self::WIDGET_ROWS);
+
+        $zone      = $this->site_zone();
+        $presented = $top !== [] ? $this->presenter()->conversations($top) : [];
+        $previews  = $top !== [] ? $this->last_message_previews($top) : [];
+        $marked    = $top !== [] ? $this->mentioned_conversation_ids($top, $a->me()) : [];
+
+        $rows_view = [];
+        foreach ($top as $i => $r) {
+            $id      = (int) $r['chat_conversations_id'];
+            $p       = $presented[$i];
+            $message = $previews[$id] ?? null;
+
+            $rows_view[] = [
+                'id'      => $id,
+                'name'    => $p['name'],
+                'unread'  => $p['unread'],
+                'preview' => $message !== null ? self::preview_text($message['name'], $message['body']) : '',
+                'time'    => $message !== null ? $this->relative_time($message['created'], $zone) : '',
+                'marked'  => $p['kind'] === 'dm' || isset($marked[$id]),
+                'link'    => $this->conversation_link($id),
+            ];
+        }
+
+        $recent = [];
+        if ($rows_view === []) {
+            $recent_rows = array_slice(
+                array_values(array_filter($rows, static fn(array $r): bool => (int) $r['last_message_id'] > 0)),
+                0,
+                self::WIDGET_RECENT
+            );
+            $recent_presented = $recent_rows !== [] ? $this->presenter()->conversations($recent_rows) : [];
+            foreach ($recent_rows as $i => $r) {
+                $recent[] = [
+                    'id'   => (int) $r['chat_conversations_id'],
+                    'name' => $recent_presented[$i]['name'],
+                    'link' => $this->conversation_link((int) $r['chat_conversations_id']),
+                ];
+            }
+        }
+
+        $css = $this->module_path . '/assets/css/widget.css';
+
+        return Templater::fill_template($this->module_path . '/assets/templates/widget.twig', null, [
+            'css'        => $this->modules_folder . '/' . $this->module_name . '/assets/css/widget.css' . (is_file($css) ? '?v=' . filemtime($css) : ''),
+            'index_link' => (string) ($this->links['index'] ?? '/chat'),
+            'count'      => count($unread),
+            'rows'       => $rows_view,
+            'recent'     => $recent,
+        ]);
+    }
+
     /* ---------------------------------------------------------- helpers */
 
     private function page(int $open_id): string
@@ -451,8 +531,16 @@ class Chat extends Modules implements ModulesInterface
             'can_post'     => $can_post,
             'post_note'    => $can_post ? '' : $this->messages()->why_not($conv),
             'can_moderate' => $a->can_moderate($conv),
-            'link'         => rtrim((string) ($this->links['c'] ?? rtrim((string) ($this->links['index'] ?? '/chat'), '/') . '/m~/c'), '/') . '/' . $id,
+            'link'         => $this->conversation_link($id),
         ];
+    }
+
+    /** `/chat/m~/c/{id}`, built from the links the page was handed (links.c, else links.index + /m~/c). */
+    private function conversation_link(int $id): string
+    {
+        $base = (string) ($this->links['c'] ?? rtrim((string) ($this->links['index'] ?? '/chat'), '/') . '/m~/c');
+
+        return rtrim($base, '/') . '/' . $id;
     }
 
     /** The conversation when I can read it; null when I cannot or it is not there (the same answer). */
@@ -481,6 +569,129 @@ class Chat extends Modules implements ModulesInterface
         $mb  = ($set === null || trim($set) === '') ? self::UPLOAD_DEFAULT_MB : (int) $set;
 
         return $mb > 0 ? $mb : self::UPLOAD_DEFAULT_MB;
+    }
+
+    /**
+     * The widget's rows' own latest messages, opened and named, one query
+     * for however many rows there are.
+     *
+     * @return array<int,array> conversation_id => presented message
+     */
+    private function last_message_previews(array $rows): array
+    {
+        $ids = [];
+        foreach ($rows as $r) {
+            $id = (int) ($r['last_message_id'] ?? 0);
+            if ($id > 0) {
+                $ids[$id] = $id;
+            }
+        }
+        if ($ids === []) {
+            return [];
+        }
+
+        $params = [];
+        $in     = [];
+        foreach (array_values($ids) as $i => $id) {
+            $in[] = ':m' . $i;
+            $params['m' . $i] = $id;
+        }
+
+        $msgs = $this->core->db->select(
+            'SELECT * FROM chat_messages WHERE chat_messages_id IN (' . implode(', ', $in) . ')',
+            $params
+        ) ?: [];
+
+        $by_conversation = [];
+        foreach ($this->presenter()->messages($msgs) as $message) {
+            $by_conversation[(int) $message['conversation_id']] = $message;
+        }
+
+        return $by_conversation;
+    }
+
+    /**
+     * Which of $rows carry an unread @mention for me: one query, a CASE
+     * naming each conversation's own last_read_id, never one query per row.
+     *
+     * @return array<int,true> conversation_id => true
+     */
+    private function mentioned_conversation_ids(array $rows, int $me): array
+    {
+        $thresholds = [];
+        foreach ($rows as $r) {
+            $id = (int) ($r['chat_conversations_id'] ?? 0);
+            if ($id > 0) {
+                $thresholds[$id] = (int) ($r['last_read_id'] ?? 0);
+            }
+        }
+        if ($thresholds === []) {
+            return [];
+        }
+
+        $params = ['me' => $me];
+        $in     = [];
+        $cases  = [];
+        $i      = 0;
+        foreach ($thresholds as $id => $read) {
+            $key     = 'c' . $i;
+            $in[]    = ':' . $key;
+            $cases[] = 'WHEN :' . $key . ' THEN :r' . $i;
+            $params[$key]     = $id;
+            $params['r' . $i] = $read;
+            $i++;
+        }
+
+        $mentioned = $this->core->db->select(
+            'SELECT DISTINCT msg.conversation_id
+             FROM chat_mentions men
+             JOIN chat_messages msg ON msg.chat_messages_id = men.message_id
+             WHERE men.user_id = :me
+               AND msg.conversation_id IN (' . implode(', ', $in) . ')
+               AND msg.chat_messages_id > (CASE msg.conversation_id ' . implode(' ', $cases) . ' ELSE 0 END)',
+            $params
+        ) ?: [];
+
+        $marked = [];
+        foreach ($mentioned as $row) {
+            $marked[(int) $row['conversation_id']] = true;
+        }
+
+        return $marked;
+    }
+
+    /** "Dana: are we still on for the buoy run tomorrow afternoon…" */
+    private static function preview_text(string $name, string $body): string
+    {
+        $truncated = mb_substr($body, 0, self::PREVIEW_CHARS);
+        if (mb_strlen($body) > self::PREVIEW_CHARS) {
+            $truncated .= '…';
+        }
+
+        return $name . ': ' . $truncated;
+    }
+
+    /** Same day as now, in the site's timezone -> "3:45 pm"; otherwise "Nov 12". */
+    private function relative_time(string $iso_created, DateTimeZone $zone): string
+    {
+        $ts = strtotime($iso_created);
+        if ($ts === false) {
+            return '';
+        }
+
+        $dt  = (new DateTimeImmutable('@' . $ts))->setTimezone($zone);
+        $now = (new DateTimeImmutable('now', new DateTimeZone('UTC')))->setTimezone($zone);
+
+        return $dt->format('Ymd') === $now->format('Ymd') ? $dt->format('g:i a') : $dt->format('M j');
+    }
+
+    private function site_zone(): DateTimeZone
+    {
+        try {
+            return new DateTimeZone((string) ($this->core->config['timezone'] ?? 'America/New_York'));
+        } catch (\Throwable) {
+            return new DateTimeZone('America/New_York');
+        }
     }
 
     /** The newest top-level id in a page of presented messages, 0 for none. */
