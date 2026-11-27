@@ -39,7 +39,8 @@
 
     var state = {
         open: 0,          // the open conversation, 0 for none
-        opening: 0,       // bumped by every open, so a late answer for an old one is dropped
+        gen: 0,           // bumped by every open and close; an answer asked under another gen is dropped
+        loading: false,   // ajax_open is in flight
         after: 0,         // the newest message id held
         since: '',        // the server_time of the last answer
         oldest: 0,        // the oldest top-level id held (for "Load earlier")
@@ -91,6 +92,9 @@
             type: 'POST',
             dataType: 'json',
             cache: false,
+            // Chat answers a 401 itself (signedOut()); core's global
+            // ajaxError handler would send the page to / first
+            global: false,
             data: $.extend({action: 'ajax', useclass: 'Chat', usemethod: method}, data || {})
         });
     }
@@ -136,7 +140,8 @@
         state.polling = true;
 
         // while a conversation is still opening, ask only for the list
-        var asked = state.opening === 0 ? state.open : 0;
+        var asked = state.loading ? 0 : state.open;
+        var gen = state.gen;
 
         call('ajax_poll', {conversation_id: asked, after_id: state.after, since: state.since})
             .done(function (r) {
@@ -144,7 +149,8 @@
                 if (r.list) {
                     renderList(r.list);
                 }
-                if (asked !== 0 && asked === state.open) {
+                // reopened (even the same one) or closed since: the log was redrawn
+                if (asked !== 0 && gen === state.gen) {
                     if (r.more) {
                         openConversation(asked, true);
                         return;
@@ -159,7 +165,7 @@
                     signedOut();
                 } else if (xhr.status === 403 && asked !== 0) {
                     recovered();
-                    if (asked === state.open) {
+                    if (gen === state.gen) {
                         closeConversation(refusal(xhr, ''));
                     }
                 } else {
@@ -332,7 +338,8 @@
         if (!cid) {
             return;
         }
-        var ticket = ++state.opening;
+        var gen = ++state.gen;
+        state.loading = true;
         state.open = cid;
         state.after = 0;
         state.since = '';
@@ -358,14 +365,16 @@
 
         call('ajax_open', {conversation_id: cid})
             .done(function (r) {
-                if (ticket !== state.opening) {
+                if (gen !== state.gen) {
                     return;
                 }
-                state.opening = 0;
+                state.loading = false;
                 showHeader(r.conversation);
                 var top = (r.messages || []).filter(isTop);
                 top.forEach(function (m) {
-                    el.messages.appendChild(messageNode(m));
+                    if (!findMessage(m.id)) {
+                        el.messages.appendChild(messageNode(m));
+                    }
                 });
                 state.after = maxId(r.messages || []);
                 state.oldest = top.length ? top[0].id : 0;
@@ -382,10 +391,10 @@
                 }
             })
             .fail(function (xhr) {
-                if (ticket !== state.opening) {
+                if (gen !== state.gen) {
                     return;
                 }
-                state.opening = 0;
+                state.loading = false;
                 if (xhr.status === 401) {
                     signedOut();
                     return;
@@ -396,7 +405,8 @@
 
     /** Back to nothing open; text says why, when there is a reason. */
     function closeConversation(text, fromHistory) {
-        state.opening++;
+        state.gen++;
+        state.loading = false;
         state.open = 0;
         state.conv = null;
         state.after = 0;
@@ -690,13 +700,13 @@
             return;
         }
         state.loadingEarlier = true;
-        var cid = state.open;
+        var gen = state.gen;
         var height = el.log.scrollHeight;
         var top = el.log.scrollTop;
 
         call('ajax_history', {conversation_id: cid, before_id: state.oldest})
             .done(function (r) {
-                if (cid !== state.open) {
+                if (gen !== state.gen) {
                     return;
                 }
                 var page = (r.messages || []).filter(isTop);

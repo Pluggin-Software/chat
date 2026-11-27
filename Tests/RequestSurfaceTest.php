@@ -92,6 +92,8 @@ final class RequestSurfaceTest extends TestCase
 
         $this->assertSame($declared, $named);
         $this->assertDoesNotMatchRegularExpression('/[{,]\s*id\s*:/', $js, 'chat.js posts a field named id');
+        // its own signed-out line, not core's global ajaxError redirect to /
+        $this->assertMatchesRegularExpression('/\bglobal:\s*false\b/', $js, 'chat.js lets core redirect a 401');
     }
 
     /** @return array<string, array{string}> */

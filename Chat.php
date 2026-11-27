@@ -204,11 +204,12 @@ class Chat extends Modules implements ModulesInterface
         $out = ['ok' => true, 'messages' => [], 'changed' => [], 'more' => false, 'server_time' => self::now()];
 
         if ($id > 0) {
-            if ($this->readable($id) === null) {
+            // changes() makes the read check itself (one, not two, per poll)
+            $changes = $this->messages()->changes($id, $after, (string) ($post['since'] ?? ''));
+            if (!$changes['readable']) {
                 return $this->json_error(Access::NOT_THERE, 403);
             }
 
-            $changes = $this->messages()->changes($id, $after, (string) ($post['since'] ?? ''));
             foreach ($changes['messages'] as $message) {
                 $out[$message['id'] > $after ? 'messages' : 'changed'][] = $message;
             }

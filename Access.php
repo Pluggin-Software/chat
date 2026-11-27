@@ -293,11 +293,25 @@ final class Access
 
         $ids = [];
 
+        // can_read() for every room at once: the rooms I was removed from in
+        // one query, not one was_removed() per room (the page polls this)
+        $admin   = $this->is_chat_admin();
+        $removed = [];
+        if (!$admin) {
+            foreach ($this->core->db->select(
+                'SELECT conversation_id FROM chat_members WHERE user_id = :u AND removed_at IS NOT NULL',
+                ['u' => $me]
+            ) ?: [] as $row) {
+                $removed[(int) $row['conversation_id']] = true;
+            }
+        }
+
         foreach ($this->core->db->select(
-            "SELECT * FROM chat_conversations WHERE kind = 'room' AND deleted = 0"
+            "SELECT chat_conversations_id, read_roles FROM chat_conversations WHERE kind = 'room' AND deleted = 0"
         ) ?: [] as $room) {
-            if ($this->can_read($room)) {
-                $ids[] = (int) $room['chat_conversations_id'];
+            $id = (int) $room['chat_conversations_id'];
+            if ($admin || (!isset($removed[$id]) && $this->visible_by_roles((string) ($room['read_roles'] ?? '')))) {
+                $ids[] = $id;
             }
         }
 

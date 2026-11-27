@@ -205,9 +205,11 @@ final class Messages
      * overflow, server_time is the incoming $since, so the next poll (from
      * the newest id now held) asks again from there and skips nothing. When
      * the changed ones overflow, `more` is true and the page should reload
-     * the conversation: re-asking would return the same page.
+     * the conversation: re-asking would return the same page. `readable` is
+     * false (and nothing else is said) when I cannot read the conversation
+     * or it is not there, so a caller needs no access check of its own.
      *
-     * @return array{messages: list<array>, server_time: string, more: bool}
+     * @return array{messages: list<array>, server_time: string, more: bool, readable: bool}
      */
     public function changes(int $conversation_id, int $after_id, string $since): array
     {
@@ -215,7 +217,7 @@ final class Messages
         $server_time = date('Y-m-d H:i:s');
 
         if (!$this->readable($conversation_id)) {
-            return ['messages' => [], 'server_time' => $server_time, 'more' => false];
+            return ['messages' => [], 'server_time' => $server_time, 'more' => false, 'readable' => false];
         }
 
         $after = max(0, $after_id);
@@ -253,6 +255,7 @@ final class Messages
             'messages'    => $this->presenter->messages(array_merge($changed, $new)),
             'server_time' => $server_time,
             'more'        => $more,
+            'readable'    => true,
         ];
     }
 

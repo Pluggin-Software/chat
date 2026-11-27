@@ -302,6 +302,38 @@ final class EndpointsTest extends TestCase
         $this->assertSame(0, $this->call('ajax_bootstrap')['list'][0]['unread']);
     }
 
+    /**
+     * The page polls every few seconds per open tab, so a poll costs the
+     * same number of queries with one room as with five (and with a room
+     * I was removed from among them).
+     */
+    public function testAPollCostsTheSameQueriesHoweverManyRooms(): void
+    {
+        $open = $this->room('Open');
+        $this->call('ajax_send', ['conversation_id' => $open, 'body' => 'hi']);
+        $count = function () use ($open): int {
+            $before = $_SESSION['db_hits'];
+            $this->call('ajax_poll', ['conversation_id' => $open, 'after_id' => 0, 'since' => date('Y-m-d H:i:s')]);
+
+            return $_SESSION['db_hits'] - $before;
+        };
+        $one = $count();
+
+        foreach (['B', 'C', 'D', 'E'] as $name) {
+            $this->room($name);
+        }
+        $gone = $this->room('Gone');
+        $this->db->insert(
+            "INSERT INTO chat_members (conversation_id, user_id, role, last_read_id, muted, hidden, joined_at, removed_at)
+             VALUES (:c, 42, 'member', 0, 0, 0, :now, :now2)",
+            ['c' => $gone, 'now' => date('Y-m-d H:i:s'), 'now2' => date('Y-m-d H:i:s')]
+        );
+
+        $poll = $this->call('ajax_poll', ['conversation_id' => $open, 'after_id' => 0]);
+        $this->assertSame(['B', 'C', 'D', 'E', 'Open'], array_column($poll['list'], 'name'));
+        $this->assertSame($one, $count());
+    }
+
     public function testTheListNamesEveryDirectConversationInAFixedNumberOfQueries(): void
     {
         $this->anyoneMayDm();
