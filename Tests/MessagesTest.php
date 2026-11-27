@@ -89,6 +89,43 @@ final class MessagesTest extends TestCase
         $this->assertSame($top, (int) $this->access()->conversation($room)['last_message_id']);
     }
 
+    /**
+     * recount_thread() is the method perform_delete() and Retention both
+     * call to give a parent back one reply — tested directly here, over a
+     * parent built by hand (two replies, one about to go), so a change to
+     * it is caught independent of either caller's own plumbing.
+     */
+    public function testRecountThreadDecrementsAndRecomputesLastReplyAt(): void
+    {
+        $room     = $this->room();
+        $messages = $this->messages();
+        $top      = $messages->send($room, 'top')['id'];
+        $messages->send($room, 'first reply', $top)['id'];
+        $kept = $messages->send($room, 'second reply', $top)['id'];
+
+        $this->assertSame(2, $messages->message($top)['reply_count']);
+
+        // the removed reply's own deleted_at is set first, on the real
+        // delete path — recount_thread() only asks what is left
+        $this->db->update('UPDATE chat_messages SET deleted_at = :now WHERE chat_messages_id != :kept AND parent_id = :p',
+            ['now' => date('Y-m-d H:i:s'), 'kept' => $kept, 'p' => $top]);
+
+        $this->assertTrue($messages->recount_thread($top));
+
+        $row = $this->db->select('SELECT reply_count, last_reply_at FROM chat_messages WHERE chat_messages_id = :id', ['id' => $top], true);
+        $this->assertSame(1, (int) $row['reply_count']);
+        $this->assertSame(
+            $this->db->select('SELECT created_at FROM chat_messages WHERE chat_messages_id = :id', ['id' => $kept], true)['created_at'],
+            $row['last_reply_at']
+        );
+    }
+
+    /** A parent id of 0 (no parent at all) is a harmless no-op. */
+    public function testRecountThreadWithNoParentIsANoOp(): void
+    {
+        $this->assertTrue($this->messages()->recount_thread(0));
+    }
+
     public function testAReplyToAReplyIsRefused(): void
     {
         $room = $this->room();

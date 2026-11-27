@@ -24,11 +24,12 @@ use estuaries\Settings;
  * A reply can only be old enough to purge on its own when its parent is
  * NOT (ordinarily impossible, since a parent is always at least as old as
  * its oldest reply, but defended anyway): that reply is purged alone, and
- * its parent's reply_count and last_reply_at are recomputed exactly the
- * way Messages::delete() recomputes them for a live reply removed one at a
- * time. A conversation whose last_message_id was just purged gets it
- * recomputed to the newest surviving top-level message, or 0 when none is
- * left.
+ * its parent's reply_count and last_reply_at are recomputed by
+ * Messages::recount_thread() — the same method, and the same transaction
+ * shape, Messages::perform_delete() uses for a live reply removed one at a
+ * time, so the two never drift apart. A conversation whose last_message_id
+ * was just purged gets it recomputed to the newest surviving top-level
+ * message, or 0 when none is left.
  *
  * Attachments go through Attachments::delete_for_message(), which already
  * asks no question about who is deleting them — files first, then the row,
@@ -37,23 +38,39 @@ use estuaries\Settings;
  * (Moderation's token is `chat_report_{report_id}_u{recipient_id}`) is
  * cleared by finding the tokens that actually exist for that report,
  * rather than re-deriving who the recipients were.
+ *
+ * EVERY BATCH MUST MAKE PROGRESS. DB::delete()/update() answer whether the
+ * statement EXECUTED, never whether a row actually matched (CLAUDE.md), so
+ * trusting that alone would let a persistent failure (a locked table, a
+ * stale connection, anything that makes the write a no-op while still
+ * "succeeding") re-select the exact same ids forever. confirm_progress()
+ * re-reads the batch's own ids after every purge and throws the moment a
+ * whole batch left them all in place; MAX_BATCHES is a hard backstop on
+ * top of that for a failure confirm_progress() itself does not catch.
+ * Either throw reaches cron_retention() uncaught, and Cron::run_one()
+ * records the run as failed rather than the pass looking merely slow.
  */
 final class Retention
 {
     /** Messages (plus whatever their own batch pulls in) handled per transaction. */
     public const BATCH = 500;
 
+    /** A hard stop on the sweep loop, so a bug elsewhere cannot spin forever. */
+    public const MAX_BATCHES = 10000;
+
     /** Attachments::delete_unsent_older_than()'s own sweep, every night regardless of the setting. */
     public const UPLOAD_ORPHAN_SECONDS = 86400;
 
     private Core $core;
     private Attachments $attachments;
+    private Messages $messages;
     private ?CoreNotifications $bells;
 
-    public function __construct(Core $core, Attachments $attachments, ?CoreNotifications $bells = null)
+    public function __construct(Core $core, Attachments $attachments, Messages $messages, ?CoreNotifications $bells = null)
     {
         $this->core        = $core;
         $this->attachments = $attachments;
+        $this->messages    = $messages;
         $this->bells       = $bells;
     }
 
@@ -98,7 +115,9 @@ final class Retention
      * Repeats until neither query finds anything left to do: every
      * top-level message past the cutoff (with its whole thread) first,
      * then — ordinarily never reached, see the class doc — any reply past
-     * the cutoff whose parent is not.
+     * the cutoff whose parent is not. Each batch's own ids are confirmed
+     * gone before the next query runs, and MAX_BATCHES is a hard backstop
+     * on top of that confirmation.
      *
      * @return array{0:int,1:int} messages deleted, files deleted
      */
@@ -107,7 +126,7 @@ final class Retention
         $total_messages = 0;
         $total_files     = 0;
 
-        while (true) {
+        for ($iteration = 0; $iteration < self::MAX_BATCHES; $iteration++) {
             $parent_ids = $this->fetch_ids(
                 'SELECT chat_messages_id FROM chat_messages
                  WHERE parent_id = 0 AND created_at < :cutoff
@@ -116,7 +135,10 @@ final class Retention
             );
 
             if ($parent_ids !== []) {
-                [$n, $f] = $this->purge_parent_batch($parent_ids);
+                $all_ids = array_values(array_unique(array_merge($parent_ids, $this->replies_of($parent_ids))));
+                [$n, $f] = $this->purge_messages($all_ids, [], $parent_ids);
+                $this->confirm_progress($all_ids);
+
                 $total_messages += $n;
                 $total_files     += $f;
 
@@ -131,33 +153,32 @@ final class Retention
             ) ?: [];
 
             if ($reply_rows === []) {
-                break;
+                return [$total_messages, $total_files];
             }
 
-            [$n, $f] = $this->purge_reply_batch($reply_rows);
+            [$ids, $recompute_parents] = self::split_reply_batch($reply_rows);
+            [$n, $f] = $this->purge_messages($ids, $recompute_parents, []);
+            $this->confirm_progress($ids);
+
             $total_messages += $n;
             $total_files     += $f;
         }
 
-        return [$total_messages, $total_files];
-    }
-
-    /** A batch of thread parents past the cutoff, with every one of their replies, whatever their age. */
-    private function purge_parent_batch(array $parent_ids): array
-    {
-        $reply_ids = $this->replies_of($parent_ids);
-        $all_ids   = array_values(array_unique(array_merge($parent_ids, $reply_ids)));
-
-        return $this->purge_messages($all_ids, [], $parent_ids);
+        throw new \RuntimeException(
+            'Retention stopped after ' . self::MAX_BATCHES . ' batches without finishing a full sweep.'
+        );
     }
 
     /**
      * A batch of replies past the cutoff whose parents are not (see the
-     * class doc on how rare this is in practice). A reply already
-     * soft-deleted had its parent's reply_count/last_reply_at adjusted when
-     * that happened, so only a still-live one asks for the recompute here.
+     * class doc on how rare this is in practice): the ids to purge, and
+     * which of their parents need reply_count/last_reply_at recomputed. A
+     * reply already soft-deleted had its parent adjusted when that
+     * happened, so only a still-live one asks for the recompute here.
+     *
+     * @return array{0:list<int>,1:list<int>}
      */
-    private function purge_reply_batch(array $rows): array
+    private static function split_reply_batch(array $rows): array
     {
         $ids               = [];
         $recompute_parents = [];
@@ -169,7 +190,33 @@ final class Retention
             }
         }
 
-        return $this->purge_messages($ids, $recompute_parents, []);
+        return [$ids, $recompute_parents];
+    }
+
+    /**
+     * Every id this batch just targeted must actually be gone, or the next
+     * loop iteration would select the exact same rows and spin forever —
+     * see the class doc. Re-reads the table rather than trusting
+     * purge_messages()'s own report, since DB::delete()/update() answering
+     * true only ever means the statement executed, not that it changed
+     * anything.
+     */
+    private function confirm_progress(array $ids): void
+    {
+        if ($ids === []) {
+            return;
+        }
+
+        [$in, $params] = self::in_list($ids, 'g');
+        $still = (int) ($this->core->db->select(
+            'SELECT COUNT(*) AS n FROM chat_messages WHERE chat_messages_id IN (' . $in . ')',
+            $params,
+            true
+        )['n'] ?? 0);
+
+        if ($still >= count($ids)) {
+            throw new \RuntimeException('Retention stopped: ' . count($ids) . ' messages could not be deleted.');
+        }
     }
 
     /** @return list<int> */
@@ -229,8 +276,6 @@ final class Retention
             $db->select('SELECT chat_reports_id FROM chat_reports WHERE message_id IN (' . $in . ')', $params) ?: []
         );
 
-        $now = date('Y-m-d H:i:s');
-
         $db->begin_transaction();
 
         $ok = true;
@@ -241,22 +286,7 @@ final class Retention
         $ok = $ok && $db->delete('DELETE FROM chat_messages WHERE chat_messages_id IN (' . $in . ')', $params);
 
         foreach ($reply_parents_to_recompute as $parent_id) {
-            $latest = $db->select(
-                'SELECT MAX(created_at) AS latest FROM chat_messages WHERE parent_id = :p AND deleted_at IS NULL',
-                ['p' => $parent_id],
-                true
-            );
-            $last_reply_at = is_array($latest) ? ($latest['latest'] ?? null) : null;
-
-            $ok = $ok && $db->update(
-                'UPDATE chat_messages
-                    SET reply_count = CASE WHEN reply_count > 0 THEN reply_count - 1 ELSE 0 END,
-                        last_reply_at = ' . ($last_reply_at === null ? 'NULL' : ':lra') . ', changed_at = :now
-                  WHERE chat_messages_id = :p',
-                $last_reply_at === null
-                    ? ['now' => $now, 'p' => $parent_id]
-                    : ['now' => $now, 'p' => $parent_id, 'lra' => $last_reply_at]
-            );
+            $ok = $ok && $this->messages->recount_thread($parent_id);
         }
 
         foreach ($conversation_ids as $conversation_id) {
@@ -312,9 +342,14 @@ final class Retention
         $bells = $this->bells();
 
         foreach ($report_ids as $report_id) {
-            $rows = $this->core->db->select(
-                'SELECT token FROM CoreNotifications WHERE token LIKE :pattern',
-                ['pattern' => 'chat_report_' . $report_id . '_u%']
+            // '_' is a LIKE wildcard (any one character), and the token shape
+            // is full of them ('chat_report_42_u7') — escaped with '!' (never
+            // a character the token itself contains) so the match is the
+            // literal prefix, not "any 16 characters starting with chatXreport".
+            $prefix = str_replace('_', '!_', 'chat_report_' . $report_id . '_u');
+            $rows   = $this->core->db->select(
+                "SELECT token FROM CoreNotifications WHERE token LIKE :pattern ESCAPE '!'",
+                ['pattern' => $prefix . '%']
             ) ?: [];
 
             foreach ($rows as $row) {

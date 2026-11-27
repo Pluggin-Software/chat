@@ -1633,7 +1633,7 @@ class Chat extends Modules implements ModulesInterface
 
     private function retention(): Retention
     {
-        return $this->part('retention', fn() => new Retention($this->core, $this->attachments(), $this->bells()));
+        return $this->part('retention', fn() => new Retention($this->core, $this->attachments(), $this->messages(), $this->bells()));
     }
 
     private function manage(): Manage

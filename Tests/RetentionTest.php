@@ -10,6 +10,7 @@ use estuaries_modules\Chat\Notifier;
 use estuaries_modules\Chat\Retention;
 use estuaries_modules\Chat\Tests\Support\ChatHarness;
 use estuaries_modules\Chat\Tests\Support\ChatParts;
+use estuaries_modules\Chat\Tests\Support\LyingDB;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -50,7 +51,9 @@ final class RetentionTest extends TestCase
 
     private function retention(?Attachments $attachments = null): Retention
     {
-        return new Retention($this->core, $attachments ?? $this->attachments(), $this->bells);
+        $attachments ??= $this->attachments();
+
+        return new Retention($this->core, $attachments, $this->messagesWith($attachments), $this->bells);
     }
 
     private function messagesWith(Attachments $attachments): Messages
@@ -278,6 +281,32 @@ final class RetentionTest extends TestCase
 
         $this->assertSame(0, (int) $this->db->select('SELECT COUNT(*) AS n FROM chat_reports WHERE message_id = :m', ['m' => $old], true)['n']);
         $this->assertContains($token, $this->bells->deleted_tokens);
+    }
+
+    /* -------------------------------------------------------- no progress */
+
+    /**
+     * The guard fix round 1 asked for: DB::delete() answering true only
+     * ever means the statement executed, never that it changed anything
+     * (CLAUDE.md) — so a persistent failure that nonetheless "succeeds"
+     * must not re-select the same ids forever. LyingDB claims the DELETE
+     * FROM chat_messages succeeded while leaving the row in place; the
+     * very next thing Retention does is re-read the table, see it is
+     * still there, and throw rather than loop.
+     */
+    public function testABatchThatMakesNoProgressThrowsInsteadOfLoopingForever(): void
+    {
+        $this->setRetentionDays(30);
+        $room = $this->room();
+        $old  = $this->messages()->send($room, 'stuck')['id'];
+        $this->backdate($old, 31);
+
+        $this->core->db = new LyingDB($this->db);
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Retention stopped: 1 messages could not be deleted.');
+
+        $this->retention()->run();
     }
 
     /* ----------------------------------------------------------- append-only */

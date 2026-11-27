@@ -522,24 +522,9 @@ final class Messages
         $parent_id = (int) $row['parent_id'];
         if ($parent_id > 0) {
             // the row above already set this reply's own deleted_at, on the
-            // same connection, in the same open transaction — so this read
-            // already excludes it, with no second pass needed
-            $latest = $db->select(
-                'SELECT MAX(created_at) AS latest FROM chat_messages WHERE parent_id = :p AND deleted_at IS NULL',
-                ['p' => $parent_id],
-                true
-            );
-            $last_reply_at = is_array($latest) ? ($latest['latest'] ?? null) : null;
-
-            $ok = $ok && $db->update(
-                'UPDATE chat_messages
-                 SET reply_count = CASE WHEN reply_count > 0 THEN reply_count - 1 ELSE 0 END,
-                     last_reply_at = ' . ($last_reply_at === null ? 'NULL' : ':lra') . ', changed_at = :now
-                 WHERE chat_messages_id = :p',
-                $last_reply_at === null
-                    ? ['now' => $now, 'p' => $parent_id]
-                    : ['now' => $now, 'p' => $parent_id, 'lra' => $last_reply_at]
-            );
+            // same connection, in the same open transaction — so recount_thread()'s
+            // own read already excludes it, with no second pass needed
+            $ok = $ok && $this->recount_thread($parent_id);
         }
 
         if (!$ok) {
@@ -553,6 +538,48 @@ final class Messages
         $this->attachments->delete_for_message($id);
 
         return ['ok' => true, 'id' => $id];
+    }
+
+    /**
+     * Give a thread parent back one reply: reply_count down by one (never
+     * below zero) and last_reply_at recomputed from whatever live replies
+     * remain (NULL when none are left — removing the latest reply must not
+     * leave it pointing at a reply that is no longer there). Needs no
+     * session and asks no question about who may do this: the caller has
+     * already decided a reply is gone (its own deleted_at set, or its row
+     * already removed entirely) and is only asking for the parent's count
+     * and timestamp to catch up. Shared by perform_delete() (one reply,
+     * removed by its author or a moderator) and Retention (a reply purged
+     * on its own because it is past the cutoff and its parent is not) —
+     * call it inside the same transaction as the reply's own removal, since
+     * a reply counted twice, or not at all, because of ordering is exactly
+     * what sharing one method here avoids.
+     */
+    public function recount_thread(int $parent_id): bool
+    {
+        if ($parent_id < 1) {
+            return true;
+        }
+
+        $db = $this->core->db;
+
+        $latest = $db->select(
+            'SELECT MAX(created_at) AS latest FROM chat_messages WHERE parent_id = :p AND deleted_at IS NULL',
+            ['p' => $parent_id],
+            true
+        );
+        $last_reply_at = is_array($latest) ? ($latest['latest'] ?? null) : null;
+        $now            = date('Y-m-d H:i:s');
+
+        return (bool) $db->update(
+            'UPDATE chat_messages
+             SET reply_count = CASE WHEN reply_count > 0 THEN reply_count - 1 ELSE 0 END,
+                 last_reply_at = ' . ($last_reply_at === null ? 'NULL' : ':lra') . ', changed_at = :now
+             WHERE chat_messages_id = :p',
+            $last_reply_at === null
+                ? ['now' => $now, 'p' => $parent_id]
+                : ['now' => $now, 'p' => $parent_id, 'lra' => $last_reply_at]
+        );
     }
 
     /** One presented message, or null if it is not there or I cannot read its conversation. */
