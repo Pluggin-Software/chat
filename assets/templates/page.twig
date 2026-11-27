@@ -26,19 +26,34 @@
             </div>
         </div>
 
-        <nav class="chat-list-body">
-            <h2 class="chat-list-heading">Rooms</h2>
-            <ul class="chat-list-items" data-list="rooms"></ul>
-            <p class="chat-list-empty" data-empty="rooms" hidden>No rooms yet.</p>
-            <button type="button" class="chat-link-btn chat-more-rooms" aria-expanded="false">More rooms</button>
-            <ul class="chat-list-items chat-browse" data-list="browse" hidden></ul>
-            {% if can_create_rooms %}
-                <a class="chat-link-btn chat-new-room" href="{{ new_room_link }}">New room</a>
-            {% endif %}
+        <div class="chat-search">
+            <label class="chat-sr" for="chat-search-q">Search messages</label>
+            <div class="chat-search-box">
+                <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                <input type="search" id="chat-search-q" class="chat-search-q" autocomplete="off" placeholder="Search messages">
+            </div>
+        </div>
 
-            <h2 class="chat-list-heading">Direct messages</h2>
-            <ul class="chat-list-items" data-list="directs"></ul>
-            <p class="chat-list-empty" data-empty="directs" hidden>Nobody yet. Use + to message someone.</p>
+        <nav class="chat-list-body">
+            <div class="chat-list-sections" data-list-sections>
+                <h2 class="chat-list-heading">Rooms</h2>
+                <ul class="chat-list-items" data-list="rooms"></ul>
+                <p class="chat-list-empty" data-empty="rooms" hidden>No rooms yet.</p>
+                <button type="button" class="chat-link-btn chat-more-rooms" aria-expanded="false">More rooms</button>
+                <ul class="chat-list-items chat-browse" data-list="browse" hidden></ul>
+                {% if can_create_rooms %}
+                    <a class="chat-link-btn chat-new-room" href="{{ new_room_link }}">New room</a>
+                {% endif %}
+
+                <h2 class="chat-list-heading">Direct messages</h2>
+                <ul class="chat-list-items" data-list="directs"></ul>
+                <p class="chat-list-empty" data-empty="directs" hidden>Nobody yet. Use + to message someone.</p>
+            </div>
+
+            <div class="chat-search-results" data-search-results hidden>
+                <ul class="chat-search-items" data-list="search"></ul>
+                <p class="chat-search-empty" data-empty="search" hidden>No messages found.</p>
+            </div>
         </nav>
     </aside>
 
@@ -79,7 +94,8 @@
         <form class="chat-compose" method="post" action="" hidden>
             {{ csrf_field }}
             <label class="chat-sr" for="chat-body">Message</label>
-            <textarea id="chat-body" name="body" rows="1" maxlength="4000" placeholder="Write a message" autocomplete="off"></textarea>
+            <textarea id="chat-body" name="body" rows="1" maxlength="4000" placeholder="Write a message" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="chat-mention-list"></textarea>
+            <ul id="chat-mention-list" class="chat-mention-list" role="listbox" hidden></ul>
             <button type="submit" class="chat-send">Send</button>
             <p class="chat-compose-note" role="status" aria-live="polite"></p>
         </form>

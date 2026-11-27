@@ -196,6 +196,42 @@ final class Messages
     }
 
     /**
+     * The page of history that contains $around_id: up to PAGE messages at
+     * or before it, plus up to PAGE after it, oldest first. Used when
+     * opening a conversation at a particular message (a search result),
+     * so both directions around it are already loaded.
+     *
+     * @return list<array> presented messages
+     */
+    public function around(int $conversation_id, int $around_id, int $parent_id = 0): array
+    {
+        if (!$this->readable($conversation_id) || $around_id < 1) {
+            return [];
+        }
+
+        $p      = max(0, $parent_id);
+        $params = ['c' => $conversation_id, 'p' => $p, 'a' => $around_id];
+
+        $before = $this->core->db->select(
+            'SELECT * FROM chat_messages
+             WHERE conversation_id = :c AND parent_id = :p AND chat_messages_id <= :a
+             ORDER BY chat_messages_id DESC
+             LIMIT ' . self::PAGE,
+            $params
+        ) ?: [];
+
+        $after = $this->core->db->select(
+            'SELECT * FROM chat_messages
+             WHERE conversation_id = :c AND parent_id = :p AND chat_messages_id > :a
+             ORDER BY chat_messages_id ASC
+             LIMIT ' . self::PAGE,
+            $params
+        ) ?: [];
+
+        return $this->presenter->messages(array_merge(array_reverse($before), $after));
+    }
+
+    /**
      * What the open page has not seen: messages newer than $after_id, and
      * ones it has that changed (edited, deleted, reacted to, replied to) at
      * or after $since, the server_time the previous poll returned. Top-level

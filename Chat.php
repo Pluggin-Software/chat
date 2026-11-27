@@ -41,6 +41,7 @@ class Chat extends Modules implements ModulesInterface
         'ajax_people', 'ajax_start', 'ajax_leave', 'ajax_mute_conversation',
         'ajax_mark_read', 'ajax_browse_rooms', 'ajax_rejoin', 'widget',
         'ajax_edit', 'ajax_delete', 'ajax_block', 'ajax_unblock', 'ajax_blocked',
+        'ajax_search', 'ajax_members',
     ];
 
     /** Poll interval (core_settings chat_poll_seconds), seconds. */
@@ -56,6 +57,12 @@ class Chat extends Modules implements ModulesInterface
 
     /** Rows read to find PEOPLE_LIMIT the DM rule allows. */
     private const PEOPLE_SCAN = 60;
+
+    /** @-completion offers at most this many readers of the open conversation. */
+    public const MENTION_LIMIT = 8;
+
+    /** Rows read to find MENTION_LIMIT readers of the conversation. */
+    private const MENTION_SCAN = 60;
 
     /** The dashboard widget: unread rows shown at most, previewed characters, and recent rows when nothing is unread. */
     public const WIDGET_ROWS    = 5;
@@ -133,9 +140,12 @@ class Chat extends Modules implements ModulesInterface
     }
 
     /**
-     * One conversation: its header, the latest page of messages, and my read
-     * position moved to the end of it. A room I left comes back onto my list
-     * (a link to it always works).
+     * One conversation: its header, a page of messages, and my read position
+     * moved to the end of it. A room I left comes back onto my list (a link
+     * to it always works). `around_id` (a search result's message id) opens
+     * the page that contains that message instead of the latest page;
+     * `has_earlier` then means "more before the earliest message shown",
+     * not "more before the newest", since the window is not anchored at 0.
      */
     public function ajax_open($get = [], $post = [])
     {
@@ -157,9 +167,17 @@ class Chat extends Modules implements ModulesInterface
             }
         }
 
+        $around_id = max(0, (int) ($post['around_id'] ?? 0));
+
         // taken before the read, so the first poll misses nothing written during it
         $server_time = self::now();
-        $messages    = $this->messages()->history($id);
+        $messages    = $around_id > 0
+            ? $this->messages()->around($id, $around_id)
+            : $this->messages()->history($id);
+
+        $has_earlier = $around_id > 0
+            ? count(array_filter($messages, static fn(array $m): bool => (int) $m['id'] <= $around_id)) >= Messages::PAGE
+            : count($messages) >= Messages::PAGE;
 
         $this->conversations()->mark_read($id, self::newest_id($messages));
 
@@ -167,7 +185,8 @@ class Chat extends Modules implements ModulesInterface
             'ok'           => true,
             'conversation' => $this->header($conv),
             'messages'     => $messages,
-            'has_earlier'  => count($messages) >= Messages::PAGE,
+            'has_earlier'  => $has_earlier,
+            'around_id'    => $around_id,
             'server_time'  => $server_time,
             'list'         => $this->side_list(),
         ]);
@@ -268,6 +287,83 @@ class Chat extends Modules implements ModulesInterface
             $name     = trim($row['user_first'] . ' ' . $row['user_last']);
             $people[] = ['id' => $uid, 'name' => $name !== '' ? $name : Presenter::NOBODY];
             if (count($people) >= self::PEOPLE_LIMIT) {
+                break;
+            }
+        }
+
+        return $this->json(['ok' => true, 'people' => $people]);
+    }
+
+    /**
+     * Whole-word search over messages I can read (ChatSearch, over the
+     * chat_tokens hash index — never the plaintext). q narrows to one
+     * conversation if given and I can read it, otherwise every conversation
+     * I can read; before_id pages backward.
+     */
+    public function ajax_search($get = [], $post = [])
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        $q = (string) ($post['q'] ?? '');
+        $results = $this->search()->search(
+            $q,
+            max(0, (int) ($post['conversation_id'] ?? 0)),
+            max(0, (int) ($post['before_id'] ?? 0))
+        );
+
+        return $this->json(['ok' => true, 'results' => $results]);
+    }
+
+    /**
+     * Up to MENTION_LIMIT readers of this conversation matching q, for the
+     * composer's @-completion — never someone who blocked me or whom I
+     * blocked, the same pair check as ajax_people.
+     */
+    public function ajax_members($get = [], $post = [])
+    {
+        $a = $this->access();
+        if ($a->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        $id   = (int) ($post['conversation_id'] ?? 0);
+        $conv = $this->readable($id);
+        if ($conv === null) {
+            return $this->json_error(Access::NOT_THERE, 403);
+        }
+
+        $q = trim((string) ($post['q'] ?? ''));
+        if (!Search::has_terms($q)) {
+            return $this->json(['ok' => true, 'people' => []]);
+        }
+
+        // names live in `users`; whether the account is open, in user_registry
+        [$clause, $params] = Search::where($q, ['u.user_first', 'u.user_last']);
+        if ($clause === '') {
+            return $this->json(['ok' => true, 'people' => []]);
+        }
+
+        $rows = $this->core->db->select(
+            'SELECT u.user_id, u.user_first, u.user_last
+             FROM users u
+             JOIN user_registry r ON r.user_id = u.user_id
+             WHERE r.active = 1 AND r.deleted = 0 AND u.user_id != :me AND ' . $clause . '
+             ORDER BY u.user_first, u.user_last, u.user_id
+             LIMIT ' . self::MENTION_SCAN,
+            $params + ['me' => $a->me()]
+        ) ?: [];
+
+        $people = [];
+        foreach ($rows as $row) {
+            $uid = (int) $row['user_id'];
+            if (!$a->user_can_read($conv, $uid) || $a->is_blocked_between($a->me(), $uid)) {
+                continue;
+            }
+            $name     = trim($row['user_first'] . ' ' . $row['user_last']);
+            $people[] = ['id' => $uid, 'name' => $name !== '' ? $name : Presenter::NOBODY];
+            if (count($people) >= self::MENTION_LIMIT) {
                 break;
             }
         }
@@ -862,6 +958,11 @@ class Chat extends Modules implements ModulesInterface
     private function moderation(): Moderation
     {
         return $this->part('moderation', fn() => new Moderation($this->core, $this->access()));
+    }
+
+    private function search(): ChatSearch
+    {
+        return $this->part('search', fn() => new ChatSearch($this->core, $this->access(), $this->sealer()));
     }
 
     private function flood(): Flood

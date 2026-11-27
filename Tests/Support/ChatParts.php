@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace estuaries_modules\Chat\Tests\Support;
 
 use estuaries_modules\Chat\Access;
+use estuaries_modules\Chat\ChatSearch;
 use estuaries_modules\Chat\Conversations;
 use estuaries_modules\Chat\Messages;
 use estuaries_modules\Chat\Moderation;
@@ -60,6 +61,11 @@ trait ChatParts
     protected function moderation(): Moderation
     {
         return new Moderation($this->core, $this->access());
+    }
+
+    protected function search(): ChatSearch
+    {
+        return new ChatSearch($this->core, $this->access(), $this->sealer());
     }
 
     protected function messages(): Messages

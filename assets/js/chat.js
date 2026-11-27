@@ -69,6 +69,20 @@
     // Cleared on cancel and after a successful send or save.
     var mentionMap = {};
 
+    // The composer's @-completion dropdown: active while the caret follows
+    // "@" plus at least one letter that started at the beginning of the text
+    // or after whitespace (never inside a word).
+    var mention = {
+        active: false,
+        start: -1,
+        end: -1,
+        query: '',
+        items: [],
+        activeIndex: -1,
+        seq: 0,
+        timer: null
+    };
+
     var el = {
         rooms: root.querySelector('[data-list="rooms"]'),
         directs: root.querySelector('[data-list="directs"]'),
@@ -101,7 +115,13 @@
         blockedDialog: root.querySelector('.chat-blocked-dialog'),
         blockedList: root.querySelector('.chat-blocked-list'),
         blockedEmpty: root.querySelector('.chat-blocked-empty'),
-        blockedClose: root.querySelector('.chat-blocked-close')
+        blockedClose: root.querySelector('.chat-blocked-close'),
+        searchQ: root.querySelector('.chat-search-q'),
+        listSections: root.querySelector('[data-list-sections]'),
+        searchResults: root.querySelector('[data-search-results]'),
+        searchItems: root.querySelector('[data-list="search"]'),
+        searchEmpty: root.querySelector('[data-empty="search"]'),
+        mentionList: root.querySelector('#chat-mention-list')
     };
 
     /* ------------------------------------------------------------ requests */
@@ -343,6 +363,75 @@
         });
     });
 
+    /* -------------------------------------------------------------- search */
+
+    var searchTimerResults = null;
+    var searchSeqResults = 0;
+
+    el.searchQ.addEventListener('input', function () {
+        clearTimeout(searchTimerResults);
+        var q = el.searchQ.value.trim();
+        if (q === '') {
+            el.searchResults.hidden = true;
+            el.listSections.hidden = false;
+            el.searchItems.replaceChildren();
+            el.searchEmpty.hidden = true;
+            return;
+        }
+        el.listSections.hidden = true;
+        el.searchResults.hidden = false;
+        searchTimerResults = setTimeout(function () { runSearch(q); }, 250);
+    });
+
+    function runSearch(q) {
+        var ticket = ++searchSeqResults;
+        call('ajax_search', {q: q}).done(function (r) {
+            if (ticket !== searchSeqResults) {
+                return;
+            }
+            renderSearchResults(r.results || []);
+        });
+    }
+
+    function renderSearchResults(results) {
+        var items = document.createDocumentFragment();
+        results.forEach(function (m) {
+            var li = document.createElement('li');
+            var b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'chat-search-match';
+            b.setAttribute('data-search-conversation', String(m.conversation_id));
+            b.setAttribute('data-search-message', String(m.id));
+
+            var where = document.createElement('span');
+            where.className = 'chat-search-match-where';
+            where.textContent = (m.conversation_kind === 'room' ? '#' : '') + (m.conversation_name || 'Conversation');
+            b.appendChild(where);
+
+            var body = document.createElement('span');
+            body.className = 'chat-search-match-body';
+            body.textContent = (m.name || '') + ': ' + (m.deleted ? 'This message was deleted.' : m.body);
+            b.appendChild(body);
+
+            li.appendChild(b);
+            items.appendChild(li);
+        });
+        el.searchItems.replaceChildren(items);
+        el.searchEmpty.hidden = results.length > 0;
+    }
+
+    el.searchItems.addEventListener('click', function (e) {
+        var b = e.target.closest('[data-search-message]');
+        if (!b) {
+            return;
+        }
+        openConversation(
+            parseInt(b.getAttribute('data-search-conversation'), 10),
+            false,
+            parseInt(b.getAttribute('data-search-message'), 10)
+        );
+    });
+
     function rejoin(cid) {
         call('ajax_rejoin', {conversation_id: cid}).done(function (r) {
             el.browse.hidden = true;
@@ -354,10 +443,11 @@
 
     /* ------------------------------------------------- open and close */
 
-    function openConversation(cid, keepUrl) {
+    function openConversation(cid, keepUrl, aroundId) {
         if (!cid) {
             return;
         }
+        aroundId = aroundId || 0;
         var gen = ++state.gen;
         state.loading = true;
         state.open = cid;
@@ -367,6 +457,7 @@
         state.hasEarlier = false;
         state.conv = null;
         cancelEdit();
+        closeMentionList();
 
         var known = listEntry(cid);
         el.title.textContent = known ? known.name : el.title.textContent;
@@ -384,7 +475,7 @@
             history.pushState({chat: cid}, '', conversationUrl(cid));
         }
 
-        call('ajax_open', {conversation_id: cid})
+        call('ajax_open', {conversation_id: cid, around_id: aroundId})
             .done(function (r) {
                 if (gen !== state.gen) {
                     return;
@@ -403,7 +494,11 @@
                 el.earlier.hidden = !state.hasEarlier;
                 state.since = r.server_time || '';
                 regroup();
-                scrollToEnd();
+                if (aroundId) {
+                    scrollToMessage(aroundId);
+                } else {
+                    scrollToEnd();
+                }
                 if (r.list) {
                     renderList(r.list);
                 }
@@ -433,6 +528,7 @@
         state.after = 0;
         state.since = '';
         cancelEdit();
+        closeMentionList();
         root.classList.remove('chat--open');
         el.title.textContent = '';
         el.topic.textContent = '';
@@ -513,6 +609,20 @@
 
     function scrollToEnd() {
         el.log.scrollTop = el.log.scrollHeight;
+    }
+
+    /** Scrolls a search result's message into view and briefly highlights it. */
+    function scrollToMessage(mid) {
+        var node = findMessage(mid);
+        if (!node) {
+            scrollToEnd();
+            return;
+        }
+        node.scrollIntoView({block: 'center'});
+        node.classList.add('chat-msg--highlight');
+        setTimeout(function () {
+            node.classList.remove('chat-msg--highlight');
+        }, 2000);
     }
 
     /**
@@ -765,6 +875,7 @@
         if (!m || el.body.disabled) {
             return;
         }
+        closeMentionList();
         state.editing = mid;
         mentionMap = {};
         var ids = m.mention_ids || {};
@@ -791,6 +902,7 @@
     }
 
     function saveEdit() {
+        closeMentionList();
         var mid = state.editing;
         var tokenized = applyMentionTokens(el.body.value, mentionMap);
         el.send.disabled = true;
@@ -1044,6 +1156,31 @@
     });
 
     el.body.addEventListener('keydown', function (e) {
+        if (mention.active && !el.mentionList.hidden) {
+            if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                moveMentionActive(1);
+                return;
+            }
+            if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                moveMentionActive(-1);
+                return;
+            }
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                var picked = mention.items[mention.activeIndex];
+                if (picked) {
+                    pickMention(picked.id, picked.name);
+                }
+                return;
+            }
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                closeMentionList();
+                return;
+            }
+        }
         if (e.key === 'Escape' && state.editing) {
             e.preventDefault();
             cancelEdit();
@@ -1053,12 +1190,146 @@
         }
     });
 
-    el.body.addEventListener('input', autosize);
+    el.body.addEventListener('input', function () {
+        autosize();
+        checkMention();
+    });
+
+    ['keyup', 'click'].forEach(function (type) {
+        el.body.addEventListener(type, function (e) {
+            if (type === 'keyup' && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].indexOf(e.key) === -1) {
+                return;
+            }
+            checkMention();
+        });
+    });
+
+    document.addEventListener('click', function (e) {
+        if (!e.target.closest('.chat-compose')) {
+            closeMentionList();
+        }
+    });
 
     function autosize() {
         el.body.style.height = 'auto';
         el.body.style.height = Math.min(el.body.scrollHeight, 200) + 'px';
     }
+
+    /* ----------------------------------------------- @-mention completion */
+
+    /**
+     * The "@word" ending right at the caret, only when it starts at the
+     * beginning of the text or right after whitespace — never inside a
+     * word, so "name@example.com" or "@Bentley" mid-type never opens it.
+     */
+    function mentionQueryAt(pos) {
+        var before = el.body.value.slice(0, pos);
+        var m = before.match(/(?:^|\s)@([A-Za-z][A-Za-z'-]{0,39})$/);
+        if (!m) {
+            return null;
+        }
+        return {start: pos - m[1].length - 1, query: m[1]};
+    }
+
+    function checkMention() {
+        if (!state.open || el.body.disabled || el.body.selectionStart !== el.body.selectionEnd) {
+            closeMentionList();
+            return;
+        }
+        var hit = mentionQueryAt(el.body.selectionStart);
+        if (!hit) {
+            closeMentionList();
+            return;
+        }
+        mention.active = true;
+        mention.start = hit.start;
+        mention.end = el.body.selectionStart;
+        mention.query = hit.query;
+        clearTimeout(mention.timer);
+        mention.timer = setTimeout(fetchMentionMatches, 250);
+    }
+
+    function fetchMentionMatches() {
+        if (!mention.active) {
+            return;
+        }
+        var ticket = ++mention.seq;
+        var cid = state.open;
+        call('ajax_members', {conversation_id: cid, q: mention.query}).done(function (r) {
+            if (ticket !== mention.seq || !mention.active || cid !== state.open) {
+                return;
+            }
+            renderMentionList(r.people || []);
+        });
+    }
+
+    function renderMentionList(people) {
+        mention.items = people;
+        mention.activeIndex = people.length ? 0 : -1;
+        el.mentionList.replaceChildren();
+        if (!people.length) {
+            el.mentionList.hidden = true;
+            el.body.setAttribute('aria-expanded', 'false');
+            return;
+        }
+        var items = document.createDocumentFragment();
+        people.forEach(function (p, i) {
+            var li = document.createElement('li');
+            li.setAttribute('role', 'option');
+            var b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'chat-mention-item' + (i === 0 ? ' is-active' : '');
+            b.setAttribute('data-mention-person', String(p.id));
+            b.setAttribute('data-mention-name', p.name);
+            b.textContent = p.name;
+            li.appendChild(b);
+            items.appendChild(li);
+        });
+        el.mentionList.replaceChildren(items);
+        el.mentionList.hidden = false;
+        el.body.setAttribute('aria-expanded', 'true');
+    }
+
+    function moveMentionActive(delta) {
+        if (!mention.items.length) {
+            return;
+        }
+        mention.activeIndex = (mention.activeIndex + delta + mention.items.length) % mention.items.length;
+        Array.prototype.forEach.call(el.mentionList.querySelectorAll('.chat-mention-item'), function (b, i) {
+            b.classList.toggle('is-active', i === mention.activeIndex);
+        });
+    }
+
+    /** Replaces the typed "@word" with "@Name " (plain text) and records the mapping for send/save to tokenize. */
+    function pickMention(id, name) {
+        var text = el.body.value;
+        var insert = '@' + name + ' ';
+        el.body.value = text.slice(0, mention.start) + insert + text.slice(mention.end);
+        var caret = mention.start + insert.length;
+        el.body.setSelectionRange(caret, caret);
+        mentionMap[name] = id;
+        closeMentionList();
+        autosize();
+        el.body.focus();
+    }
+
+    function closeMentionList() {
+        mention.active = false;
+        mention.items = [];
+        mention.activeIndex = -1;
+        clearTimeout(mention.timer);
+        el.mentionList.hidden = true;
+        el.mentionList.replaceChildren();
+        el.body.setAttribute('aria-expanded', 'false');
+    }
+
+    el.mentionList.addEventListener('click', function (e) {
+        var b = e.target.closest('[data-mention-person]');
+        if (!b) {
+            return;
+        }
+        pickMention(parseInt(b.getAttribute('data-mention-person'), 10), b.getAttribute('data-mention-name'));
+    });
 
     /** Regex-escape one piece of text so it can go inside a RegExp literal. */
     function escapeRegExp(s) {
@@ -1098,6 +1369,7 @@
             saveEdit();
             return;
         }
+        closeMentionList();
         var cid = state.open;
         var tokenized = applyMentionTokens(text, mentionMap);
         var pending = pendingNode(tokenized);
