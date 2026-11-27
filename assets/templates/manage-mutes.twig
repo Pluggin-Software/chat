@@ -1,0 +1,44 @@
+{#
+  Mutes (Chat::rout_manage_mutes): who is muted now, lifted through
+  ajax_unmute, and the Mute someone form (ajax_mute). Autoescaped; tabs,
+  the person picker (core's type-ahead select), search_box and list_html
+  are built in PHP.
+#}
+<div class="chat-manage" data-chat-manage>
+    {{ tabs }}
+
+    <div class="chat-manage-head">
+        <h1 class="chat-manage-title">Mutes</h1>
+    </div>
+    <p class="chat-manage-help">A muted person can still read everything, but can't post, edit or react anywhere in chat.</p>
+
+    <form class="chat-manage-form chat-manage-mute-form" method="post" action="">
+        {{ csrf_field }}
+        <h2 class="chat-manage-subtitle">Mute someone</h2>
+        <div class="chat-manage-field chat-manage-picker">{{ picker|raw }}</div>
+        <div class="chat-manage-row">
+            <div class="chat-manage-field">
+                <label for="chat-mute-minutes">For</label>
+                <select id="chat-mute-minutes" name="minutes">
+                    {% for d in durations %}
+                        <option value="{{ d.value }}"{{ d.value == '1440' ? ' selected' }}>{{ d.label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="chat-manage-field chat-manage-grow">
+                <label for="chat-mute-reason">Reason <span class="chat-manage-optional">optional</span></label>
+                <input type="text" id="chat-mute-reason" name="reason" maxlength="{{ reason_max }}" autocomplete="off">
+            </div>
+        </div>
+        <p class="chat-manage-error" role="alert" hidden></p>
+        <div class="chat-manage-actions">
+            <button type="submit" class="chat-btn"><i class="fa-solid fa-ban" aria-hidden="true"></i> Mute</button>
+        </div>
+    </form>
+
+    <h2 class="chat-manage-subtitle">Muted now</h2>
+    <div class="es_list">
+        {{ search_box|raw }}
+        <div id="{{ list_target }}">{{ list_html|raw }}</div>
+    </div>
+</div>

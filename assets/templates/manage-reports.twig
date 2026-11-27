@@ -1,0 +1,19 @@
+{#
+  Reports (Chat::rout_manage_reports): open reports, handled through
+  ajax_report_handle by manage.js. Autoescaped; tabs, search_box and
+  list_html are built in PHP.
+#}
+<div class="chat-manage" data-chat-manage>
+    {{ tabs }}
+
+    <div class="chat-manage-head">
+        <h1 class="chat-manage-title">Reports</h1>
+    </div>
+    <p class="chat-manage-help">Each report shows the message as it read when it was reported.</p>
+    <p class="chat-manage-error" role="alert" hidden></p>
+
+    <div class="es_list">
+        {{ search_box|raw }}
+        <div id="{{ list_target }}">{{ list_html|raw }}</div>
+    </div>
+</div>

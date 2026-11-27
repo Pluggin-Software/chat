@@ -1468,3 +1468,331 @@
         padding-right: 14px;
     }
 }
+
+/* ======================================================================
+ * The manage screens (m~/manage/rooms, settings, reports, mutes): plain
+ * pages in the chat page's palette, under .chat-manage. Lists are tables
+ * on a wide screen and stacked cards under 720px (each cell labelled by
+ * its data-label).
+ * ====================================================================== */
+
+.chat-manage {
+    --chat-ink: #1d2a30;
+    --chat-muted: #55666d;
+    --chat-line: #dde5e8;
+    --chat-ground: #f5f8f9;
+    --chat-card: #ffffff;
+    --chat-primary: #1a607a;
+    --chat-primary-ink: #ffffff;
+    --chat-tint: #e6f0f3;
+    --chat-warn: #fff3d6;
+    --chat-warn-ink: #5a3e00;
+    --chat-danger: #9c2f24;
+    --chat-radius: 10px;
+
+    max-width: 1100px;
+    color: var(--chat-ink);
+}
+
+.chat-manage *,
+.chat-manage *::before,
+.chat-manage *::after {
+    box-sizing: border-box;
+}
+
+.chat-manage [hidden] {
+    display: none !important;
+}
+
+.chat-manage a.chat-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    text-decoration: none;
+}
+
+.chat-btn--danger {
+    border-color: var(--chat-danger, #9c2f24);
+    background: var(--chat-danger, #9c2f24);
+}
+
+.chat-manage button:focus-visible,
+.chat-manage a:focus-visible,
+.chat-manage input:focus-visible,
+.chat-manage select:focus-visible {
+    outline: 2px solid var(--chat-primary);
+    outline-offset: 2px;
+}
+
+/* the tab row */
+.chat-manage-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 18px;
+    margin: 0 0 18px;
+    padding: 0 0 10px;
+    border-bottom: 1px solid var(--chat-line);
+}
+
+.chat-manage-tabs ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.chat-manage-tabs ul a,
+.chat-manage-back {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border-radius: 6px;
+    color: var(--chat-muted);
+    text-decoration: none;
+}
+
+.chat-manage-tabs ul a:hover,
+.chat-manage-back:hover {
+    background: var(--chat-tint);
+    color: var(--chat-ink);
+}
+
+.chat-manage-tabs ul a.is-current {
+    background: var(--chat-tint);
+    color: var(--chat-primary);
+    font-weight: 600;
+}
+
+.chat-manage-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin: 0 0 12px;
+}
+
+.chat-manage-title {
+    margin: 0;
+    font-size: 1.5rem;
+}
+
+.chat-manage-subtitle {
+    margin: 0 0 12px;
+    font-size: 1.1rem;
+}
+
+.chat-manage-help,
+.chat-manage-count,
+.chat-manage-sub,
+.chat-manage-optional {
+    color: var(--chat-muted);
+    font-size: 0.9em;
+}
+
+.chat-manage-sub {
+    display: block;
+    margin-top: 2px;
+}
+
+.chat-manage-optional {
+    font-weight: normal;
+}
+
+.chat-manage-notice,
+.chat-manage-warning,
+.chat-manage-error,
+.chat-manage-denied,
+.chat-manage-empty {
+    margin: 0 0 14px;
+    padding: 10px 14px;
+    border-radius: 6px;
+}
+
+.chat-manage-notice {
+    background: var(--chat-tint);
+}
+
+.chat-manage-warning {
+    background: var(--chat-warn);
+    color: var(--chat-warn-ink);
+}
+
+.chat-manage-error {
+    background: #fbe9e7;
+    color: var(--chat-danger);
+}
+
+.chat-manage-denied,
+.chat-manage-empty {
+    background: var(--chat-ground);
+    color: var(--chat-muted);
+}
+
+/* forms */
+.chat-manage-form {
+    margin: 0 0 24px;
+    padding: 18px;
+    border: 1px solid var(--chat-line);
+    border-radius: var(--chat-radius);
+    background: var(--chat-card);
+}
+
+.chat-manage-field {
+    margin: 0 0 16px;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+}
+
+.chat-manage-field > label,
+.chat-manage-field > legend {
+    display: block;
+    margin: 0 0 6px;
+    padding: 0;
+    font-weight: 600;
+}
+
+.chat-manage-field input[type="text"],
+.chat-manage-field input[type="number"],
+.chat-manage-field select {
+    width: 100%;
+    max-width: 480px;
+    padding: 8px 10px;
+    border: 1px solid var(--chat-line);
+    border-radius: 6px;
+    font: inherit;
+    background: var(--chat-card);
+    color: var(--chat-ink);
+}
+
+.chat-manage-inline {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.chat-manage-inline input[type="number"] {
+    max-width: 120px;
+}
+
+.chat-manage-radio,
+.chat-manage-check {
+    display: block;
+    margin: 0 0 6px;
+    font-weight: normal;
+}
+
+.chat-manage-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 16px;
+}
+
+.chat-manage-grow {
+    flex: 1 1 260px;
+}
+
+.chat-manage-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+/* lists */
+.chat-manage .es_list_search {
+    margin: 0 0 10px;
+    max-width: 360px;
+}
+
+.chat-manage-table {
+    width: 100%;
+    border-collapse: collapse;
+    background: var(--chat-card);
+}
+
+.chat-manage-table th,
+.chat-manage-table td {
+    padding: 10px 8px;
+    border-bottom: 1px solid var(--chat-line);
+    text-align: left;
+    vertical-align: top;
+}
+
+.chat-manage-table th {
+    color: var(--chat-muted);
+    font-size: 0.85em;
+    font-weight: 600;
+}
+
+.chat-manage-snapshot {
+    max-width: 320px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.chat-manage-row-actions {
+    white-space: nowrap;
+    text-align: right;
+}
+
+.chat-manage-row-actions .chat-btn {
+    padding: 4px 12px;
+    font-size: 0.9em;
+}
+
+@media (max-width: 720px) {
+    .chat-manage-table thead {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+    }
+
+    .chat-manage-table,
+    .chat-manage-table tbody,
+    .chat-manage-table tr,
+    .chat-manage-table td {
+        display: block;
+        width: 100%;
+    }
+
+    .chat-manage-table tr {
+        margin: 0 0 12px;
+        padding: 10px 12px;
+        border: 1px solid var(--chat-line);
+        border-radius: var(--chat-radius);
+    }
+
+    .chat-manage-table td {
+        padding: 4px 0;
+        border: 0;
+    }
+
+    .chat-manage-table td[data-label]::before {
+        content: attr(data-label);
+        display: block;
+        color: var(--chat-muted);
+        font-size: 0.8em;
+    }
+
+    .chat-manage-snapshot {
+        max-width: none;
+    }
+
+    .chat-manage-row-actions {
+        padding-top: 8px;
+        white-space: normal;
+        text-align: left;
+    }
+
+    .chat-manage-form {
+        padding: 14px;
+    }
+}

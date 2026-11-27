@@ -1,0 +1,51 @@
+{#
+  The Reports list fragment (Chat::reports_table), drawn on page load and
+  by every search, sort and page (ajax_reports_table). Autoescaped: the
+  snapshot and the reason are what people typed and print as text.
+#}
+<p class="chat-manage-count">{{ controls.count|raw }}</p>
+
+{% if rows is empty %}
+    <p class="chat-manage-empty">
+        {% if filtered %}No report matches. Clear the search to see them all.
+        {% else %}No open reports. Nothing needs your attention.{% endif %}
+    </p>
+{% else %}
+<table class="chat-manage-table">
+    <thead>
+    <tr>
+        {{ controls.th.when|raw }}
+        {{ controls.th.conversation|raw }}
+        {{ controls.th.from|raw }}
+        <th>Message</th>
+        <th>Reason</th>
+        {{ controls.th.reporter|raw }}
+        <th><span class="chat-sr">Actions</span></th>
+    </tr>
+    </thead>
+    <tbody>
+    {% for r in rows %}
+        <tr>
+            <td data-label="When">{{ r.when }}</td>
+            <td data-label="Conversation">
+                {% if r.link %}<a href="{{ r.link }}">{{ r.conversation }}</a>{% else %}{{ r.conversation }}{% endif %}
+            </td>
+            <td data-label="From">{{ r.from }}</td>
+            <td data-label="Message" class="chat-manage-snapshot">
+                {{ r.snapshot }}
+                {% if r.deleted %}<span class="chat-manage-sub">Already deleted</span>{% endif %}
+            </td>
+            <td data-label="Reason">{{ r.reason ?: '—' }}</td>
+            <td data-label="Reported by">{{ r.reporter }}</td>
+            <td class="chat-manage-row-actions">
+                {% if not r.deleted %}
+                    <button type="button" class="chat-btn chat-btn--danger chat-manage-report" data-report-id="{{ r.chat_reports_id }}" data-decision="remove">Remove message</button>
+                {% endif %}
+                <button type="button" class="chat-btn chat-btn--quiet chat-manage-report" data-report-id="{{ r.chat_reports_id }}" data-decision="dismiss">Dismiss</button>
+            </td>
+        </tr>
+    {% endfor %}
+    </tbody>
+</table>
+{{ controls.pager|raw }}
+{% endif %}

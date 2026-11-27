@@ -46,6 +46,7 @@ class Chat extends Modules implements ModulesInterface
         'ajax_thread', 'ajax_gif_search', 'ajax_gif_pick', 'rout_gif_preview',
         'ajax_report', 'ajax_member_remove', 'ajax_mute', 'ajax_unmute',
         'ajax_report_handle', 'ajax_members_list',
+        'ajax_rooms_table', 'ajax_room_save', 'ajax_settings_save', 'ajax_reports_table', 'ajax_mutes_table',
     ];
 
     /** Poll interval (core_settings chat_poll_seconds), seconds. */
@@ -74,6 +75,18 @@ class Chat extends Modules implements ModulesInterface
     public const PREVIEW_CHARS  = 60;
 
     private const SIGNED_OUT = 'Sign in to use chat.';
+
+    /** What a manage screen says to someone signed in without the role for it. */
+    public const NO_ACCESS = "You don't have access to this page.";
+
+    /** The Mute someone form's lengths, in minutes ('' = until lifted). */
+    public const MUTE_DURATIONS = [
+        ['value' => '60', 'label' => '1 hour'],
+        ['value' => '1440', 'label' => '1 day'],
+        ['value' => '10080', 'label' => '1 week'],
+        ['value' => '43200', 'label' => '30 days'],
+        ['value' => '', 'label' => 'Until lifted'],
+    ];
 
     /** The HTTP status the last handler answered with (200 unless json_error() set one). */
     public int $response_status = 200;
@@ -944,7 +957,11 @@ class Chat extends Modules implements ModulesInterface
         return $this->json(['ok' => true]);
     }
 
-    /** A moderator of the message's conversation removes it or dismisses the report. */
+    /**
+     * A moderator of the message's conversation removes it or dismisses the
+     * report: `decision` is 'remove' or 'dismiss'. Never a field named
+     * `action` — PostRouter dispatches on action=ajax, the same post.
+     */
     public function ajax_report_handle($get = [], $post = [])
     {
         if ($this->access()->me() < 1) {
@@ -953,13 +970,242 @@ class Chat extends Modules implements ModulesInterface
 
         $result = $this->moderation()->handle_report(
             (int) ($post['report_id'] ?? 0),
-            (string) ($post['action'] ?? '')
+            (string) ($post['decision'] ?? '')
         );
         if (!$result['ok']) {
             return $this->json_error($result['message'], $result['message'] === Access::NOT_THERE ? 403 : 400);
         }
 
         return $this->json(['ok' => true]);
+    }
+
+    /* ---------------------------------------------------- manage screens */
+
+    /**
+     * /chat/m~/manage/rooms: the rooms I may manage (every room for a chat
+     * admin, the ones I run for a Room Creator), and the room form —
+     * m~/manage/rooms/new opens it blank (the chat page's New room link),
+     * m~/manage/rooms/{id} filled with that room. Saved by ajax_room_save.
+     */
+    public function rout_manage_rooms($get = [], $post = [])
+    {
+        if (!$this->may_manage('rooms')) {
+            return $this->manage_denied();
+        }
+
+        $raw  = (string) ($get['id'] ?? '');
+        $form = null;
+        if ($raw === 'new') {
+            $form = ['conversation_id' => 0, 'name' => '', 'topic' => '', 'read_roles' => [], 'post_roles' => [], 'archived' => false];
+        } elseif ($raw !== '') {
+            $room = $this->manage()->editable_room((int) $raw);
+            if ($room === null) {
+                return $this->manage_denied();
+            }
+            $form = [
+                'conversation_id' => (int) $room['chat_conversations_id'],
+                'name'            => (string) $room['name'],
+                'topic'           => (string) $room['topic'],
+                'read_roles'      => self::role_ids((string) $room['read_roles']),
+                'post_roles'      => self::role_ids((string) $room['post_roles']),
+                'archived'        => ($room['archived_at'] ?? null) !== null,
+            ];
+        }
+
+        if ($form !== null) {
+            $form['read_picker'] = $this->forms()->role_checkbox_groups('', 'read_roles', $form['read_roles'], null, false, [1, 2, 3]);
+            $form['post_picker'] = $this->forms()->role_checkbox_groups('', 'post_roles', $form['post_roles'], null, false, [1, 2, 3]);
+        }
+
+        $list = $this->rooms_list();
+
+        return $this->manage_render('manage-rooms', 'rooms', [
+            'form'        => $form,
+            'saved'       => self::flag($get, 'saved'),
+            'new_link'    => $this->manage_link('rooms') . '/new',
+            'rooms_link'  => $this->manage_link('rooms'),
+            'search_box'  => $list->search_box(\estuaries\ListView::query($get), 'Search rooms'),
+            'list_target' => $list->target(),
+            'list_html'   => $this->rooms_table($get),
+        ]);
+    }
+
+    /** The rooms list alone, for search, sort and paging. Gates itself: PostRouter reaches it by name. */
+    public function ajax_rooms_table($get = [], $post = [])
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+        if (!$this->may_manage('rooms')) {
+            return $this->fragment_denied();
+        }
+
+        return $this->rooms_table((array) $post);
+    }
+
+    /**
+     * Creates a room (conversation_id 0) or saves one I run: name, topic,
+     * who can read (read_roles[], none = everyone signed in), who can post
+     * (post_roles[], none = everyone who can read), archived. Conversations
+     * makes the real checks (may_create_rooms() to create, can_moderate()
+     * to change); answered with where the screen goes next.
+     */
+    public function ajax_room_save($get = [], $post = [])
+    {
+        $a = $this->access();
+        if ($a->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+        if (!$a->may_create_rooms()) {
+            return $this->json_error("You can't create or change rooms", 403);
+        }
+
+        $id    = max(0, (int) ($post['conversation_id'] ?? 0));
+        $name  = (string) ($post['name'] ?? '');
+        $topic = (string) ($post['topic'] ?? '');
+        $read  = (array) ($post['read_roles'] ?? []);
+        $write = (array) ($post['post_roles'] ?? []);
+
+        if ($id > 0 && $this->manage()->editable_room($id) === null) {
+            return $this->json_error("You can't change this room", 403);
+        }
+
+        $result = $id > 0
+            ? $this->conversations()->update_room($id, $name, $topic, $read, $write, (string) ($post['archived'] ?? '') === '1')
+            : $this->conversations()->create_room($name, $topic, $read, $write);
+
+        if (!$result['ok']) {
+            return $this->json_error($result['message'], $result['message'] === Access::NOT_THERE ? 403 : 400);
+        }
+
+        return $this->json([
+            'ok'              => true,
+            'conversation_id' => (int) $result['id'],
+            'redirect'        => $this->manage_link('rooms') . '?saved=1',
+        ]);
+    }
+
+    /**
+     * /chat/m~/manage/settings: the six chat_ settings (Manage::SETTING_DEFAULTS),
+     * for a chat admin. Saved by ajax_settings_save.
+     */
+    public function rout_manage_settings($get = [], $post = [])
+    {
+        if (!$this->may_manage('settings')) {
+            return $this->manage_denied();
+        }
+
+        $a        = $this->access();
+        $values   = $this->manage()->settings();
+        $set_mb   = (int) $values['chat_max_upload_mb'];
+        $real_mb  = $this->attachments()->max_mb();
+
+        return $this->manage_render('manage-settings', 'settings', [
+            'values'           => $values,
+            'saved'            => self::flag($get, 'saved'),
+            'poll_min'         => self::POLL_MIN,
+            'poll_max'         => self::POLL_MAX,
+            'retention_max'    => Manage::RETENTION_MAX,
+            'upload_min'       => Manage::UPLOAD_MIN_MB,
+            'upload_max'       => Manage::UPLOAD_MAX_MB,
+            'upload_effective' => $real_mb,
+            'upload_capped'    => $real_mb < $set_mb,
+            'gif_warning'      => $values['chat_gifs'] === '1' && !$this->gifs()->key_saved(),
+            'integrations_link' => '/' . trim((string) ($this->core->config['reserved_url_words']['admin_directory'] ?? 'admin'), '/') . '/integrations',
+            'officers_link'    => $a->is_super_user() ? $this->manage_link('officers') : '',
+        ]);
+    }
+
+    /** The Settings form's save: every value checked first (Manage::validate_settings()), then all saved, or none. */
+    public function ajax_settings_save($get = [], $post = [])
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+        if (!$this->may_manage('settings')) {
+            return $this->json_error('Settings are for chat admins', 403);
+        }
+
+        $checked = Manage::validate_settings((array) $post);
+        if (!$checked['ok']) {
+            return $this->json_error($checked['message'], 400);
+        }
+        if (!$this->manage()->write_settings($checked['values'])) {
+            return $this->json_error("The settings couldn't be saved — try again", 500);
+        }
+
+        return $this->json(['ok' => true, 'redirect' => $this->manage_link('settings') . '?saved=1']);
+    }
+
+    /**
+     * /chat/m~/manage/reports: open reports, for a chat admin every one; for
+     * someone who only runs rooms or groups, those conversations' own. Each
+     * shows the message as it was when reported (the sealed snapshot),
+     * handled through ajax_report_handle.
+     */
+    public function rout_manage_reports($get = [], $post = [])
+    {
+        if (!$this->may_manage('reports')) {
+            return $this->manage_denied();
+        }
+
+        $list = $this->reports_list();
+
+        return $this->manage_render('manage-reports', 'reports', [
+            'search_box'  => $list->search_box(\estuaries\ListView::query($get), 'Search reports'),
+            'list_target' => $list->target(),
+            'list_html'   => $this->reports_table($get),
+        ]);
+    }
+
+    /** The reports list alone. Gates itself. */
+    public function ajax_reports_table($get = [], $post = [])
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+        if (!$this->may_manage('reports')) {
+            return $this->fragment_denied();
+        }
+
+        return $this->reports_table((array) $post);
+    }
+
+    /**
+     * /chat/m~/manage/mutes: who is muted now (lifted with ajax_unmute), and
+     * a form to mute someone (ajax_mute) for a while or until lifted.
+     */
+    public function rout_manage_mutes($get = [], $post = [])
+    {
+        if (!$this->may_manage('mutes')) {
+            return $this->manage_denied();
+        }
+
+        $list = $this->mutes_list();
+
+        return $this->manage_render('manage-mutes', 'mutes', [
+            'picker'      => $this->forms()->type_ahead_select(
+                'Person', 'user_id', $this->manage()->people_options(), [], 'chat-mute-user', true, 'Pick a person'
+            ),
+            'durations'   => self::MUTE_DURATIONS,
+            'reason_max'  => Moderation::MUTE_REASON_MAX,
+            'search_box'  => $list->search_box(\estuaries\ListView::query($get), 'Search mutes'),
+            'list_target' => $list->target(),
+            'list_html'   => $this->mutes_table($get),
+        ]);
+    }
+
+    /** The mutes list alone. Gates itself. */
+    public function ajax_mutes_table($get = [], $post = [])
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+        if (!$this->may_manage('mutes')) {
+            return $this->fragment_denied();
+        }
+
+        return $this->mutes_table((array) $post);
     }
 
     /* ------------------------------------------------------------- cron */
@@ -1081,8 +1327,8 @@ class Chat extends Modules implements ModulesInterface
             'boot'             => json_encode($boot, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT),
             'open_name'        => $open !== null ? $this->presenter()->conversation($open)['name'] : '',
             'can_create_rooms' => $boot['can_create_rooms'],
-            // the Rooms screen (m~/manage/rooms) is built with the admin screens
-            'new_room_link'    => (string) preg_replace('#/c$#', '', $boot['links']['conversation']) . '/manage/rooms',
+            // the Rooms screen with the room form open (rout_manage_rooms)
+            'new_room_link'    => $this->manage_link('rooms') . '/new',
         ]);
     }
 
@@ -1314,6 +1560,269 @@ class Chat extends Modules implements ModulesInterface
         return date('Y-m-d H:i:s');
     }
 
+    /* --------------------------------------------------- manage helpers */
+
+    /**
+     * Who may open each manage screen (and post its list and save):
+     * rooms → anyone who may create rooms (a Room Creator then sees only
+     * the rooms they run); settings, mutes → a chat admin; reports → a chat
+     * admin, or someone who runs a room or group (who then sees only those
+     * conversations' reports, never the site's).
+     */
+    private function may_manage(string $screen): bool
+    {
+        $a = $this->access();
+        if ($a->me() < 1) {
+            return false;
+        }
+
+        return match ($screen) {
+            'rooms'             => $a->may_create_rooms(),
+            'settings', 'mutes' => $a->is_chat_admin(),
+            'reports'           => $a->is_chat_admin() || $this->manage()->administered_ids() !== [],
+            default             => false,
+        };
+    }
+
+    /** Signed out: the sign-in prompt. Signed in without the role: one plain line. */
+    private function manage_denied(): string
+    {
+        if ($this->access()->me() < 1) {
+            return $this->login_prompt('Sign in to manage chat.');
+        }
+
+        return '<div class="chat-manage"><p class="chat-manage-denied">' . self::NO_ACCESS . '</p></div>';
+    }
+
+    /** A list fragment's refusal: the same line, with a 403. */
+    private function fragment_denied(): string
+    {
+        $this->response_status = 403;
+        if (!headers_sent()) {
+            http_response_code(403);
+        }
+
+        return '<p class="chat-manage-denied">' . self::NO_ACCESS . '</p>';
+    }
+
+    /** {chat page}/m~/manage/{screen}. */
+    private function manage_link(string $screen): string
+    {
+        return (string) ($this->links['manage_' . $screen]
+            ?? rtrim((string) ($this->links['index'] ?? '/chat'), '/') . '/m~/manage/' . $screen);
+    }
+
+    /**
+     * Renders one manage screen: its template with the tab row (only the
+     * screens I may open, plus Back to chat) and its own script registered
+     * for this page alone (manage.js; chat.js stays out of the way, since
+     * it finds no chat page here).
+     */
+    private function manage_render(string $template, string $screen, array $vars): string
+    {
+        $this->core->set_alljs(['chat_manage' => $this->js_folder . '/manage.js']);
+
+        return Templater::fill_template($this->module_path . '/assets/templates/' . $template . '.twig', null, $vars + [
+            'tabs'       => $this->manage_tabs($screen),
+            'index_link' => (string) ($this->links['index'] ?? '/chat'),
+        ]);
+    }
+
+    /** The tab row, built here once for all four templates ({% include %} does not work). */
+    private function manage_tabs(string $current): \Twig\Markup
+    {
+        $tabs = [
+            'rooms'    => ['Rooms', 'fa-comments'],
+            'settings' => ['Settings', 'fa-gear'],
+            'reports'  => ['Reports', 'fa-flag'],
+            'mutes'    => ['Mutes', 'fa-bell-slash'],
+        ];
+        $e = static fn(string $v): string => htmlspecialchars($v, ENT_QUOTES, 'UTF-8');
+
+        $html = '<nav class="chat-manage-tabs" aria-label="Chat management">'
+            . '<a class="chat-manage-back" href="' . $e((string) ($this->links['index'] ?? '/chat')) . '">'
+            . '<i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Back to chat</a><ul>';
+        foreach ($tabs as $key => [$label, $icon]) {
+            if (!$this->may_manage($key)) {
+                continue;
+            }
+            $on    = $key === $current;
+            $html .= '<li><a href="' . $e($this->manage_link($key)) . '"' . ($on ? ' aria-current="page" class="is-current"' : '') . '>'
+                . '<i class="fa-solid ' . $icon . '" aria-hidden="true"></i> ' . $label . '</a></li>';
+        }
+
+        return new \Twig\Markup($html . '</ul></nav>', 'UTF-8');
+    }
+
+    private function rooms_list(): \estuaries\ListView
+    {
+        return new \estuaries\ListView(
+            __CLASS__, 'ajax_rooms_table', 'chat-manage-rooms-list',
+            ['name' => 'Room', 'status' => 'Status', 'created' => 'Created'],
+            'name', 'asc', 50, 'rooms'
+        );
+    }
+
+    private function rooms_table(array $src): string
+    {
+        $list   = $this->rooms_list();
+        $result = $this->manage()->rooms($list, $src);
+        $names  = $this->manage()->role_names();
+        $zone   = $this->site_zone();
+        $edit   = $this->manage_link('rooms');
+
+        $rows = [];
+        foreach ($result['rows'] as $r) {
+            $id     = (int) $r['chat_conversations_id'];
+            $rows[] = [
+                'name'     => (string) $r['name'],
+                'topic'    => (string) $r['topic'],
+                'read'     => Manage::roles_label((string) $r['read_roles'], $names, 'Everyone signed in'),
+                'post'     => Manage::roles_label((string) $r['post_roles'], $names, 'Everyone who can read'),
+                'archived' => ($r['archived_at'] ?? null) !== null,
+                'created'  => $this->display_time((string) $r['created_at'], $zone, 'M j, Y'),
+                'edit'     => $edit . '/' . $id,
+                'open'     => $this->conversation_link($id),
+            ];
+        }
+
+        return Templater::fill_template($this->module_path . '/assets/templates/manage-rooms-table.twig', null, [
+            'rows'     => $rows,
+            'controls' => $list->controls($result['state']),
+            'filtered' => Search::has_terms($result['state']['q']),
+        ]);
+    }
+
+    private function reports_list(): \estuaries\ListView
+    {
+        return new \estuaries\ListView(
+            __CLASS__, 'ajax_reports_table', 'chat-manage-reports-list',
+            ['when' => 'When', 'conversation' => 'Conversation', 'from' => 'From', 'reporter' => 'Reported by'],
+            'when', 'desc', 50, 'reports'
+        );
+    }
+
+    /**
+     * Open reports as the screen shows them. In memory (ListView::window()):
+     * the text searched is the opened snapshot, which SQL cannot read.
+     */
+    private function reports_table(array $src): string
+    {
+        $a      = $this->access();
+        $filter = $a->is_chat_admin() ? [] : ['conversation_ids' => $this->manage()->administered_ids()];
+        $open   = $this->moderation()->open_reports($filter);
+
+        $people = [];
+        foreach ($open as $r) {
+            $people[] = (int) $r['author_id'];
+            $people[] = (int) $r['reported_by'];
+        }
+        $names = Presenter::lookup_names($this->core, array_values(array_unique($people)));
+        $zone  = $this->site_zone();
+
+        $convs = [];
+        $rows  = [];
+        foreach ($open as $r) {
+            $cid  = (int) $r['conversation_id'];
+            $conv = $convs[$cid] ??= ($a->conversation($cid) ?? []);
+            $kind = (string) ($conv['kind'] ?? '');
+
+            $rows[] = [
+                'chat_reports_id' => (int) $r['chat_reports_id'],
+                'created_at'      => (string) $r['created_at'],
+                'when'            => $this->display_time((string) $r['created_at'], $zone, 'M j, g:i a'),
+                'conversation'    => match ($kind) {
+                    'dm'    => 'Direct message',
+                    'group' => 'Group',
+                    default => (string) ($conv['name'] ?? '') !== '' ? (string) $conv['name'] : 'A room',
+                },
+                'from'            => $names[(int) $r['author_id']] ?? Presenter::NOBODY,
+                'reporter'        => $names[(int) $r['reported_by']] ?? Presenter::NOBODY,
+                'snapshot'        => (string) $r['snapshot'],
+                'reason'          => (string) $r['reason'],
+                'deleted'         => ($r['message_deleted_at'] ?? null) !== null,
+                'link'            => ($conv !== [] && $a->can_read($conv))
+                    ? $this->conversation_link($cid) . '?m=' . (int) $r['message_id'] : '',
+            ];
+        }
+
+        $list   = $this->reports_list();
+        $window = $list->window(
+            $rows, $src,
+            static fn(array $r): array => [$r['snapshot'], $r['reason'], $r['conversation'], $r['from'], $r['reporter']],
+            [
+                'when'         => static fn(array $r): string => $r['created_at'],
+                'conversation' => static fn(array $r): string => mb_strtolower($r['conversation']),
+                'from'         => static fn(array $r): string => mb_strtolower($r['from']),
+                'reporter'     => static fn(array $r): string => mb_strtolower($r['reporter']),
+            ],
+            'chat_reports_id'
+        );
+
+        return Templater::fill_template($this->module_path . '/assets/templates/manage-reports-table.twig', null, [
+            'rows'     => $window['rows'],
+            'controls' => $list->controls($window['state']),
+            'filtered' => Search::has_terms($window['state']['q']),
+        ]);
+    }
+
+    private function mutes_list(): \estuaries\ListView
+    {
+        return new \estuaries\ListView(
+            __CLASS__, 'ajax_mutes_table', 'chat-manage-mutes-list',
+            ['name' => 'Person', 'until' => 'Until', 'created' => 'Muted on'],
+            'created', 'desc', 50, 'mutes'
+        );
+    }
+
+    private function mutes_table(array $src): string
+    {
+        $list   = $this->mutes_list();
+        $result = $this->manage()->mutes($list, $src);
+        $zone   = $this->site_zone();
+
+        $rows = [];
+        foreach ($result['rows'] as $r) {
+            $name = trim($r['user_first'] . ' ' . $r['user_last']);
+            $by   = trim($r['by_first'] . ' ' . $r['by_last']);
+
+            $rows[] = [
+                'user_id' => (int) $r['user_id'],
+                'name'    => $name !== '' ? $name : Presenter::NOBODY,
+                'until'   => $r['until'] === null ? 'Until lifted' : $this->display_time((string) $r['until'], $zone, 'M j, g:i a'),
+                'reason'  => (string) $r['reason'],
+                'by'      => $by !== '' ? $by : Presenter::NOBODY,
+                'created' => $this->display_time((string) $r['created_at'], $zone, 'M j, Y'),
+            ];
+        }
+
+        return Templater::fill_template($this->module_path . '/assets/templates/manage-mutes-table.twig', null, [
+            'rows'     => $rows,
+            'controls' => $list->controls($result['state']),
+            'filtered' => Search::has_terms($result['state']['q']),
+        ]);
+    }
+
+    /** A stored server time in the site's timezone, '' when it doesn't parse. */
+    private function display_time(string $stored, DateTimeZone $zone, string $format): string
+    {
+        $ts = strtotime($stored);
+
+        return $ts === false ? '' : (new DateTimeImmutable('@' . $ts))->setTimezone($zone)->format($format);
+    }
+
+    /** "10,11" → [10, 11]. */
+    private static function role_ids(string $list): array
+    {
+        return array_values(array_filter(array_map('intval', explode(',', $list)), static fn(int $id): bool => $id > 0));
+    }
+
+    /** ?saved=1 after a save, from the route's $get or the query string. */
+    private static function flag(array $get, string $key): bool
+    {
+        return (string) ($get[$key] ?? $_GET[$key] ?? '') === '1';
+    }
+
     /* ---------------------------------------------------- collaborators */
 
     private function part(string $name, callable $make): object
@@ -1392,6 +1901,36 @@ class Chat extends Modules implements ModulesInterface
             $this->flood(),
             $this->sealer()
         ));
+    }
+
+    private function manage(): Manage
+    {
+        return $this->part('manage', fn() => new Manage($this->core, $this->access(), $this->parts['settings_set'] ?? null));
+    }
+
+    /**
+     * core's form builders (estuaries\Forms) for the role pickers and the
+     * person picker — Modules does not use the trait, so a small holder
+     * does, with the Core it reads.
+     */
+    private function forms(): object
+    {
+        return $this->part('forms', fn() => new class ($this->core) {
+            use \estuaries\Forms;
+
+            public $core;
+            public $db;
+            public $get = [];
+            public $post = [];
+            public $session = [];
+
+            public function __construct($core)
+            {
+                $this->core    = $core;
+                $this->db      = $core->db;
+                $this->session = (array) ($core->session ?? []);
+            }
+        });
     }
 
     private function search(): ChatSearch

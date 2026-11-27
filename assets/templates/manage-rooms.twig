@@ -1,0 +1,67 @@
+{#
+  Rooms (Chat::rout_manage_rooms): the rooms I may manage and, when open,
+  the room form (m~/manage/rooms/new, or /{id}). Autoescaped (config.php).
+  tabs, the role pickers, search_box and list_html are built in PHP and
+  print |raw; everything a person typed prints bare.
+#}
+<div class="chat-manage" data-chat-manage>
+    {{ tabs }}
+
+    <div class="chat-manage-head">
+        <h1 class="chat-manage-title">Rooms</h1>
+        {% if form is null %}
+            <a class="chat-btn" href="{{ new_link }}"><i class="fa-solid fa-plus" aria-hidden="true"></i> New room</a>
+        {% endif %}
+    </div>
+
+    {% if saved %}
+        <p class="chat-manage-notice" role="status">Room saved.</p>
+    {% endif %}
+
+    {% if form is not null %}
+        <form class="chat-manage-form chat-manage-room-form" method="post" action="" data-redirect="{{ rooms_link }}">
+            {{ csrf_field }}
+            <input type="hidden" name="conversation_id" value="{{ form.conversation_id }}">
+            <h2 class="chat-manage-subtitle">{{ form.conversation_id ? 'Edit room' : 'New room' }}</h2>
+
+            <div class="chat-manage-field">
+                <label for="chat-room-name">Name</label>
+                <input type="text" id="chat-room-name" name="name" value="{{ form.name }}" maxlength="120" required autocomplete="off">
+            </div>
+
+            <div class="chat-manage-field">
+                <label for="chat-room-topic">Topic <span class="chat-manage-optional">optional</span></label>
+                <input type="text" id="chat-room-topic" name="topic" value="{{ form.topic }}" maxlength="255" autocomplete="off">
+            </div>
+
+            <fieldset class="chat-manage-field chat-manage-roles">
+                <legend>Who can read</legend>
+                <p class="chat-manage-help">Tick none and everyone signed in can read it.</p>
+                {{ form.read_picker|raw }}
+            </fieldset>
+
+            <fieldset class="chat-manage-field chat-manage-roles">
+                <legend>Who can post</legend>
+                <p class="chat-manage-help">Tick none and everyone who can read it can post.</p>
+                {{ form.post_picker|raw }}
+            </fieldset>
+
+            {% if form.conversation_id %}
+                <div class="chat-manage-field chat-manage-check">
+                    <label><input type="checkbox" name="archived" value="1"{{ form.archived ? ' checked' }}> Archived: people can still read it, but nobody can post</label>
+                </div>
+            {% endif %}
+
+            <p class="chat-manage-error" role="alert" hidden></p>
+            <div class="chat-manage-actions">
+                <a class="chat-btn chat-btn--quiet" href="{{ rooms_link }}">Cancel</a>
+                <button type="submit" class="chat-btn">{{ form.conversation_id ? 'Save room' : 'Create room' }}</button>
+            </div>
+        </form>
+    {% endif %}
+
+    <div class="es_list">
+        {{ search_box|raw }}
+        <div id="{{ list_target }}">{{ list_html|raw }}</div>
+    </div>
+</div>

@@ -1,0 +1,45 @@
+{#
+  The Rooms list fragment (Chat::rooms_table), drawn on page load and by
+  every search, sort and page (ajax_rooms_table). Autoescaped; controls are
+  ListView's own markup and print |raw.
+#}
+<p class="chat-manage-count">{{ controls.count|raw }}</p>
+
+{% if rows is empty %}
+    <p class="chat-manage-empty">
+        {% if filtered %}No room matches. Clear the search to see them all.
+        {% else %}No rooms yet. Use New room to start one.{% endif %}
+    </p>
+{% else %}
+<table class="chat-manage-table">
+    <thead>
+    <tr>
+        {{ controls.th.name|raw }}
+        <th>Who can read</th>
+        <th>Who can post</th>
+        {{ controls.th.status|raw }}
+        {{ controls.th.created|raw }}
+        <th><span class="chat-sr">Actions</span></th>
+    </tr>
+    </thead>
+    <tbody>
+    {% for r in rows %}
+        <tr>
+            <td data-label="Room">
+                <strong>{{ r.name }}</strong>
+                {% if r.topic %}<span class="chat-manage-sub">{{ r.topic }}</span>{% endif %}
+            </td>
+            <td data-label="Who can read">{{ r.read }}</td>
+            <td data-label="Who can post">{{ r.post }}</td>
+            <td data-label="Status">{{ r.archived ? 'Archived' : 'Open' }}</td>
+            <td data-label="Created">{{ r.created }}</td>
+            <td class="chat-manage-row-actions">
+                <a class="chat-btn chat-btn--quiet" href="{{ r.edit }}">Edit</a>
+                <a class="chat-link-btn" href="{{ r.open }}">Open</a>
+            </td>
+        </tr>
+    {% endfor %}
+    </tbody>
+</table>
+{{ controls.pager|raw }}
+{% endif %}

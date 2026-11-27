@@ -93,6 +93,12 @@ final class Gifs
         return Settings::get($this->core, 'chat_gifs') === '1' && $this->api_key() !== null;
     }
 
+    /** Whether a GIPHY key is saved under Admin → Integrations (the Settings screen warns when the switch is on without one). */
+    public function key_saved(): bool
+    {
+        return $this->api_key() !== null;
+    }
+
     /** chat_gif_rating, 'g' unless it says 'pg'. */
     public function rating(): string
     {

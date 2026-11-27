@@ -207,6 +207,16 @@ final class ChatSchema
                 deleted INTEGER NOT NULL DEFAULT 0
             )',
 
+            // Mirrors web/core/assets/install/user_roles.sql: what
+            // Forms::role_checkbox_groups() reads for the Rooms form's role
+            // pickers, and the Rooms list's role names.
+            'CREATE TABLE user_roles (
+                user_roles_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                role_name TEXT NOT NULL DEFAULT \'\',
+                app_owner TEXT NULL,
+                deleted INTEGER NOT NULL DEFAULT 0
+            )',
+
             // Mirrors web/core/assets/install/user_roles_lu.sql.
             'CREATE TABLE user_roles_lu (
                 urlu_id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -1,0 +1,81 @@
+{#
+  Settings (Chat::rout_manage_settings): the six chat_ settings, saved by
+  ajax_settings_save. Autoescaped; tabs is built in PHP.
+#}
+<div class="chat-manage" data-chat-manage>
+    {{ tabs }}
+
+    <div class="chat-manage-head">
+        <h1 class="chat-manage-title">Chat settings</h1>
+    </div>
+
+    {% if saved %}
+        <p class="chat-manage-notice" role="status">Settings saved.</p>
+    {% endif %}
+
+    <form class="chat-manage-form chat-manage-settings-form" method="post" action="">
+        {{ csrf_field }}
+
+        <fieldset class="chat-manage-field">
+            <legend>Who can start a direct message</legend>
+            <label class="chat-manage-radio"><input type="radio" name="chat_dm_rule" value="shared"{{ values.chat_dm_rule == 'shared' ? ' checked' }}> People who share a room</label>
+            <label class="chat-manage-radio"><input type="radio" name="chat_dm_rule" value="anyone"{{ values.chat_dm_rule == 'anyone' ? ' checked' }}> Anyone signed in can message anyone</label>
+        </fieldset>
+
+        <div class="chat-manage-field">
+            <label for="chat-set-retention">Keep messages for</label>
+            <div class="chat-manage-inline">
+                <input type="number" id="chat-set-retention" name="chat_retention_days" value="{{ values.chat_retention_days }}" min="1" max="{{ retention_max }}" step="1" inputmode="numeric" placeholder="Forever">
+                <span>days</span>
+            </div>
+            <p class="chat-manage-help">Leave blank to keep messages forever. Older messages and their files are deleted each night.</p>
+        </div>
+
+        <div class="chat-manage-field">
+            <label for="chat-set-poll">Check for new messages every</label>
+            <div class="chat-manage-inline">
+                <input type="number" id="chat-set-poll" name="chat_poll_seconds" value="{{ values.chat_poll_seconds }}" min="{{ poll_min }}" max="{{ poll_max }}" step="1" inputmode="numeric">
+                <span>seconds</span>
+            </div>
+            <p class="chat-manage-help">{{ poll_min }} to {{ poll_max }}. Shorter feels livelier; longer is lighter on the server.</p>
+        </div>
+
+        <div class="chat-manage-field">
+            <label for="chat-set-upload">Largest file people can send</label>
+            <div class="chat-manage-inline">
+                <input type="number" id="chat-set-upload" name="chat_max_upload_mb" value="{{ values.chat_max_upload_mb }}" min="{{ upload_min }}" max="{{ upload_max }}" step="1" inputmode="numeric" required>
+                <span>MB</span>
+            </div>
+            <p class="chat-manage-help">Files up to {{ upload_effective }} MB can be sent now.
+                {% if upload_capped %}PHP on this server caps uploads at that size. To allow more, raise upload_max_filesize and post_max_size in PHP's settings.{% endif %}
+            </p>
+        </div>
+
+        <fieldset class="chat-manage-field">
+            <legend>GIFs</legend>
+            <label class="chat-manage-check"><input type="checkbox" name="chat_gifs" value="1"{{ values.chat_gifs == '1' ? ' checked' }}> Let people search for GIFs in the composer</label>
+            {% if gif_warning %}
+                <p class="chat-manage-warning chat-manage-gif-warning" role="alert">
+                    <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                    GIFs are on, but no GIPHY key is saved, so nobody sees GIF search yet.
+                    An Admin can add one under <a href="{{ integrations_link }}">Admin → Integrations</a>.
+                </p>
+            {% endif %}
+            <label for="chat-set-rating">Rating</label>
+            <select id="chat-set-rating" name="chat_gif_rating">
+                <option value="g"{{ values.chat_gif_rating == 'g' ? ' selected' }}>G: suitable for everyone</option>
+                <option value="pg"{{ values.chat_gif_rating == 'pg' ? ' selected' }}>PG</option>
+            </select>
+            <p class="chat-manage-help">GIF search uses GIPHY. A GIPHY production key requires their official "Powered by GIPHY" attribution wherever results show, so check GIPHY's terms before you apply for one.</p>
+        </fieldset>
+
+        {% if officers_link %}
+            <p class="chat-manage-help"><a href="{{ officers_link }}">Records officers</a>: who may export any conversation for a records request.</p>
+        {% endif %}
+
+        <p class="chat-manage-error" role="alert" hidden></p>
+        <div class="chat-manage-actions">
+            <button type="submit" class="chat-btn">Save settings</button>
+        </div>
+    </form>
+</div>

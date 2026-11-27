@@ -285,10 +285,13 @@ final class Moderation
     }
 
     /**
-     * Every open report, newest first, with the message's conversation_id
-     * joined in and its snapshot opened — for the admin list (Task 15
-     * builds the screen; $filter's only key so far is 'conversation_id',
-     * to narrow to one conversation's own reports).
+     * Every open report, newest first, with the message's conversation_id,
+     * author (author_id) and deletion time (message_deleted_at) joined in
+     * and its snapshot opened — for the Reports screen. $filter narrows it:
+     * 'conversation_id' to one conversation's own reports, or
+     * 'conversation_ids' to a list of them (a room or group admin who is not
+     * a chat admin sees only the conversations they run — an empty list
+     * means none, never every report on the site).
      *
      * @return list<array>
      */
@@ -300,9 +303,25 @@ final class Moderation
             $where         .= ' AND m.conversation_id = :c';
             $params['c']    = (int) $filter['conversation_id'];
         }
+        if (array_key_exists('conversation_ids', $filter)) {
+            $ids = array_values(array_unique(array_filter(
+                array_map('intval', (array) $filter['conversation_ids']),
+                static fn(int $id): bool => $id > 0
+            )));
+            if ($ids === []) {
+                return [];
+            }
+            $in = [];
+            foreach ($ids as $i => $id) {
+                $in[]              = ':cid' . $i;
+                $params['cid' . $i] = $id;
+            }
+            $where .= ' AND m.conversation_id IN (' . implode(', ', $in) . ')';
+        }
 
         $rows = $this->core->db->select(
-            "SELECT r.*, m.conversation_id AS conversation_id
+            "SELECT r.*, m.conversation_id AS conversation_id, m.user_id AS author_id,
+                    m.deleted_at AS message_deleted_at
              FROM chat_reports r
              JOIN chat_messages m ON m.chat_messages_id = r.message_id
              WHERE {$where}

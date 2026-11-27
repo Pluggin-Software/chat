@@ -81,30 +81,42 @@ final class RequestSurfaceTest extends TestCase
         );
     }
 
-    /** The page script names exactly the declared handlers, and never posts a field called `id`. */
-    public function testThePageScriptPostsExactlyTheDeclaredHandlers(): void
+    /**
+     * The page scripts (chat.js, and manage.js on the manage screens) and the
+     * manage lists name exactly the declared handlers between them, and
+     * never post a field called `id`.
+     */
+    public function testThePageScriptsPostExactlyTheDeclaredHandlers(): void
     {
-        $js = (string) file_get_contents(Paths::module('Chat') . '/assets/js/chat.js');
+        $named = [];
+        foreach (['chat.js', 'manage.js'] as $file) {
+            $js = (string) file_get_contents(Paths::module('Chat') . '/assets/js/' . $file);
+            preg_match_all("/\\bcall\\('(\\w+)'/", $js, $m);
+            $this->assertNotSame([], $m[1], "{$file} posts nothing");
+            $named = array_merge($named, $m[1]);
 
-        preg_match_all("/\\bcall\\('(\\w+)'/", $js, $m);
-        $named = array_values(array_unique($m[1]));
+            $this->assertDoesNotMatchRegularExpression('/[{,\\[]\\s*[\'"]?id[\'"]?\\s*[:,]/', $js, "{$file} posts a field named id");
+        }
+
+        // a list fragment is posted by core's ListView controls (its
+        // data-usemethod), named where Chat builds the list
+        $source = (string) file_get_contents(Paths::module('Chat') . '/Chat.php');
+        preg_match_all("/new \\\\estuaries\\\\ListView\\(\\s*__CLASS__,\\s*'(\\w+)'/", $source, $lists);
+        $this->assertCount(3, $lists[1], 'the three manage lists');
+        $named = array_merge($named, $lists[1]);
+
+        $named = array_values(array_unique($named));
         sort($named);
-        // 'widget' is the Dashboard's own batch call; chat.js never posts it.
+        // 'widget' is the Dashboard's own batch call; no script posts it.
         // 'rout_file' and 'rout_gif_preview' are page addresses (an <img src>, a download link), never posted.
-        // 'ajax_mute' / 'ajax_unmute' / 'ajax_report_handle' are Task 14's
-        // moderation handlers for the admin screens Task 15 builds — chat.js
-        // itself never mutes anyone or handles a report, only reports one
-        // (ajax_report) and removes a member (ajax_member_remove, ajax_members_list).
-        $declared = array_values(array_diff(
-            Chat::REQUEST_METHODS,
-            ['widget', 'rout_file', 'rout_gif_preview', 'ajax_mute', 'ajax_unmute', 'ajax_report_handle']
-        ));
+        $declared = array_values(array_diff(Chat::REQUEST_METHODS, ['widget', 'rout_file', 'rout_gif_preview']));
         sort($declared);
 
         $this->assertSame($declared, $named);
-        $this->assertDoesNotMatchRegularExpression('/[{,]\s*id\s*:/', $js, 'chat.js posts a field named id');
+
+        $chat_js = (string) file_get_contents(Paths::module('Chat') . '/assets/js/chat.js');
         // its own signed-out line, not core's global ajaxError redirect to /
-        $this->assertMatchesRegularExpression('/\bglobal:\s*false\b/', $js, 'chat.js lets core redirect a 401');
+        $this->assertMatchesRegularExpression('/\\bglobal:\\s*false\\b/', $chat_js, 'chat.js lets core redirect a 401');
     }
 
     /**

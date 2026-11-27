@@ -1,0 +1,40 @@
+{#
+  The Mutes list fragment (Chat::mutes_table), drawn on page load and by
+  every search, sort and page (ajax_mutes_table). Autoescaped.
+#}
+<p class="chat-manage-count">{{ controls.count|raw }}</p>
+
+{% if rows is empty %}
+    <p class="chat-manage-empty">
+        {% if filtered %}Nobody muted matches. Clear the search to see everyone.
+        {% else %}Nobody is muted.{% endif %}
+    </p>
+{% else %}
+<table class="chat-manage-table">
+    <thead>
+    <tr>
+        {{ controls.th.name|raw }}
+        {{ controls.th.until|raw }}
+        <th>Reason</th>
+        <th>Muted by</th>
+        {{ controls.th.created|raw }}
+        <th><span class="chat-sr">Actions</span></th>
+    </tr>
+    </thead>
+    <tbody>
+    {% for r in rows %}
+        <tr>
+            <td data-label="Person"><strong>{{ r.name }}</strong></td>
+            <td data-label="Until">{{ r.until }}</td>
+            <td data-label="Reason">{{ r.reason ?: '—' }}</td>
+            <td data-label="Muted by">{{ r.by }}</td>
+            <td data-label="Muted on">{{ r.created }}</td>
+            <td class="chat-manage-row-actions">
+                <button type="button" class="chat-btn chat-btn--quiet chat-manage-unmute" data-user-id="{{ r.user_id }}">Lift</button>
+            </td>
+        </tr>
+    {% endfor %}
+    </tbody>
+</table>
+{{ controls.pager|raw }}
+{% endif %}

@@ -852,7 +852,8 @@ final class ModerationTest extends TestCase
         $mid = $this->messages()->send($room, 'off topic')['id'];
         $report_id = $this->reportAs(43, $mid, '')['id'];
 
-        $out = $this->call('ajax_report_handle', ['report_id' => $report_id, 'action' => 'remove']);
+        // `decision`, never `action`: PostRouter reads action=ajax off the same post
+        $out = $this->call('ajax_report_handle', ['report_id' => $report_id, 'action' => 'ajax', 'decision' => 'remove']);
 
         $this->assertTrue($out['ok']);
         $this->assertTrue($this->messages()->message($mid)['deleted']);
