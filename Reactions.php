@@ -12,10 +12,12 @@ use estuaries\Core;
  * never recompute them from a join.
  *
  * Refusals read the same as Messages's: a conversation I cannot read (or a
- * message that is not there) answers Access::NOT_THERE; a muted person or
- * someone who otherwise cannot post gets the same words Messages::why_not()
- * would show in the composer, mirrored here because this class is built
- * over Access alone, not a Messages instance.
+ * message that is not there) answers Access::NOT_THERE before anything else
+ * is revealed — a deleted message in a conversation I cannot read answers
+ * NOT_THERE too, never "deleted", so a non-reader learns nothing about
+ * whether the id exists. Only once I can read it does a deleted message get
+ * its own words. A muted person or someone who otherwise cannot post gets
+ * Access::why_not_post()'s words, the same ones the composer shows.
  */
 final class Reactions
 {
@@ -59,17 +61,21 @@ final class Reactions
         if (!is_array($row) || $row === []) {
             return self::refuse(Access::NOT_THERE);
         }
-        if (($row['deleted_at'] ?? null) !== null) {
-            return self::refuse('That message was deleted.');
-        }
 
+        // readability decides before deleted status is ever revealed: a
+        // non-reader gets the same NOT_THERE for a deleted message as for
+        // one that never existed or that they simply cannot read.
         $conv = $this->access->conversation((int) $row['conversation_id']);
         if ($conv === null || !$this->access->can_read($conv)) {
             return self::refuse(Access::NOT_THERE);
         }
 
+        if (($row['deleted_at'] ?? null) !== null) {
+            return self::refuse('That message was deleted.');
+        }
+
         if (!$this->access->can_post($conv)) {
-            return self::refuse($this->why_not($conv));
+            return self::refuse($this->access->why_not_post($conv));
         }
 
         $now = date('Y-m-d H:i:s');
@@ -158,25 +164,6 @@ final class Reactions
         }
 
         return $out;
-    }
-
-    /**
-     * Why can_post() said no — the same words Messages::why_not() shows in
-     * the composer. Kept in step with it by hand: this class only has
-     * Access, never a Messages instance, to ask instead.
-     */
-    private function why_not(array $conv): string
-    {
-        if ($this->access->is_muted($this->access->me())) {
-            return "You've been muted";
-        }
-        if (($conv['kind'] ?? '') === 'dm' && ($conv['archived_at'] ?? null) === null) {
-            return $this->access->dm_partner_left($conv)
-                ? 'This person left the conversation.'
-                : "You can't message this person";
-        }
-
-        return "You can't post in this room";
     }
 
     private static function refuse(string $message): array

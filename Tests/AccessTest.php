@@ -465,4 +465,65 @@ final class AccessTest extends TestCase
         $this->assertTrue($this->access()->user_can_read($dm, 50));
         $this->assertFalse($this->access()->user_can_read($dm, 51));
     }
+
+    // --- why_not_post ---------------------------------------------------
+
+    public function testWhyNotPostSaysMutedBeforeAnythingElse(): void
+    {
+        $room = $this->insertRoom();
+        $conv = $this->access()->conversation($room);
+
+        $this->actAs(70, [3]);
+        $this->db->insert(
+            'INSERT INTO chat_mutes (user_id, muted_by, until, created_at) VALUES (:u, 1, NULL, :now)',
+            ['u' => 70, 'now' => date('Y-m-d H:i:s')]
+        );
+
+        $this->assertFalse($this->access()->can_post($conv));
+        $this->assertSame("You've been muted", $this->access()->why_not_post($conv));
+    }
+
+    public function testWhyNotPostSaysThePartnerLeftForALiveDmWithNoOtherMember(): void
+    {
+        $this->db->insert('INSERT INTO user_registry (user_id, username, user_email, active, deleted) VALUES (50, \'e\', \'e@x\', 1, 0)', []);
+        $dm = $this->insertDm(42, 50);
+        $this->db->update(
+            'UPDATE chat_members SET removed_at = :now WHERE conversation_id = :c AND user_id = 50',
+            ['now' => date('Y-m-d H:i:s'), 'c' => $dm]
+        ); // 50 leaves
+
+        $this->actAs(42, [3]);
+        $conv = $this->access()->conversation($dm);
+
+        $this->assertFalse($this->access()->can_post($conv));
+        $this->assertSame('This person left the conversation.', $this->access()->why_not_post($conv));
+    }
+
+    public function testWhyNotPostSaysCantMessageForABlockedDm(): void
+    {
+        $this->db->insert('INSERT INTO user_registry (user_id, username, user_email, active, deleted) VALUES (50, \'e\', \'e@x\', 1, 0)', []);
+        $dm = $this->insertDm(42, 50);
+        $this->db->insert(
+            'INSERT INTO chat_blocks (user_id, blocked_user_id, created_at) VALUES (50, 42, :now)',
+            ['now' => date('Y-m-d H:i:s')]
+        );
+
+        $this->actAs(42, [3]);
+        $conv = $this->access()->conversation($dm);
+
+        $this->assertFalse($this->access()->can_post($conv));
+        $this->assertSame("You can't message this person", $this->access()->why_not_post($conv));
+    }
+
+    public function testWhyNotPostSaysCantPostInThisRoomWhenNotAllowed(): void
+    {
+        $room = $this->insertRoom(['read_roles' => '', 'post_roles' => (string) self::OTHER_ROLE]);
+        $conv = $this->access()->conversation($room);
+
+        $this->actAs(99, [3]);
+
+        $this->assertTrue($this->access()->can_read($conv));
+        $this->assertFalse($this->access()->can_post($conv));
+        $this->assertSame("You can't post in this room", $this->access()->why_not_post($conv));
+    }
 }

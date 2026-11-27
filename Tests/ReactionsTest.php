@@ -152,6 +152,26 @@ final class ReactionsTest extends TestCase
         $this->assertSame(Access::NOT_THERE, $result['message']);
     }
 
+    /**
+     * Readability decides before deleted status is ever revealed: a
+     * deleted message in a conversation I cannot read answers the same
+     * NOT_THERE as one that never existed — never "That message was
+     * deleted.", which would tell a non-reader the id exists.
+     */
+    public function testADeletedMessageInAConversationICannotReadAnswersNotThere(): void
+    {
+        $this->actAs(42, [3, 7]);
+        $room = $this->room('Staff', '7', '7');
+        $id   = $this->messages()->send($room, 'staff only')['id'];
+        $this->messages()->delete($id);
+
+        $this->actAs(43, [3]); // no role 7: cannot read the room
+        $result = $this->reactions()->toggle($id, '👍');
+
+        $this->assertFalse($result['ok']);
+        $this->assertSame(Access::NOT_THERE, $result['message']);
+    }
+
     public function testSigningOutIsRefused(): void
     {
         $room = $this->room();

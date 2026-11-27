@@ -207,6 +207,26 @@ final class Access
         return true;
     }
 
+    /**
+     * Why can_post() said no to someone who can read $conv, in the words a
+     * composer (or any other write path refused by the same rule) shows.
+     * The caller is expected to have already checked can_read() and
+     * can_post(); this only explains the latter's "no".
+     */
+    public function why_not_post(array $conv): string
+    {
+        if ($this->is_muted($this->me())) {
+            return "You've been muted";
+        }
+        if (($conv['kind'] ?? '') === 'dm' && ($conv['archived_at'] ?? null) === null) {
+            return $this->dm_partner_left($conv)
+                ? 'This person left the conversation.'
+                : "You can't message this person";
+        }
+
+        return "You can't post in this room";
+    }
+
     /** A DM whose other person is no longer in it (they left, or were removed). */
     public function dm_partner_left(array $conv): bool
     {

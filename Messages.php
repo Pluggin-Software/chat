@@ -494,16 +494,7 @@ final class Messages
     /** Why can_post() said no to someone who can read $conv, in the words the composer shows. */
     public function why_not(array $conv): string
     {
-        if ($this->access->is_muted($this->access->me())) {
-            return "You've been muted";
-        }
-        if (($conv['kind'] ?? '') === 'dm' && ($conv['archived_at'] ?? null) === null) {
-            return $this->access->dm_partner_left($conv)
-                ? 'This person left the conversation.'
-                : "You can't message this person";
-        }
-
-        return "You can't post in this room";
+        return $this->access->why_not_post($conv);
     }
 
     /**
