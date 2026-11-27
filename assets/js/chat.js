@@ -700,6 +700,7 @@
             return;
         }
         state.loadingEarlier = true;
+        var cid = state.open;
         var gen = state.gen;
         var height = el.log.scrollHeight;
         var top = el.log.scrollTop;

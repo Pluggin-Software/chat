@@ -35,8 +35,15 @@ trait ChatHarness
     {
         Secrets::reset();
 
+        // Guest::is_active() starts a PHP session the first time anything in
+        // the process asks it (every handler does, through Access::me()), and
+        // session_start() replaces $_SESSION — mid-test, that dropped the
+        // session below (db_hits with it) for whichever test asked first.
+        // Asked here, before the test's session is set, it never happens later.
+        \estuaries\Guest::is_active();
+
         $this->saved_session ??= $_SESSION ?? [];
-        $_SESSION = ['user_roles' => $roles, 'user' => ['user_id' => $me]];
+        $_SESSION = ['user_roles' => $roles, 'user' => ['user_id' => $me], 'db_hits' => 0];
 
         $this->db = new SqliteDB();
         ChatSchema::create($this->db);
