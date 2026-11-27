@@ -1173,11 +1173,14 @@ class Chat extends Modules implements ModulesInterface
     /**
      * config.php's declared daily cron job (Cron::declared() resolves the
      * class and method named there against the real tree — CronRegistryTest
-     * asserts no declared job is broken). Retention lands in a later task.
+     * asserts no declared job is broken). Cron::invoke() builds this
+     * instance the same way Core::run_module_class_process() does and
+     * clears the session first (Cron::dispatch()), so Retention runs as
+     * nobody and asks no Access question.
      */
     public function cron_retention(): string
     {
-        return '';
+        return $this->retention()->run();
     }
 
     /* ----------------------------------------------------------- widget */
@@ -1626,6 +1629,11 @@ class Chat extends Modules implements ModulesInterface
             $this->bells(),
             (string) ($this->links['index'] ?? '/chat')
         ));
+    }
+
+    private function retention(): Retention
+    {
+        return $this->part('retention', fn() => new Retention($this->core, $this->attachments(), $this->bells()));
     }
 
     private function manage(): Manage
