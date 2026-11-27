@@ -26,21 +26,24 @@ final class Presenter
     private Sealer $sealer;
     private Access $access;
     private ?Attachments $attachments;
+    private ?Reactions $reactions;
 
     /** @var array<int,string> names already looked up by this instance */
     private array $name_cache = [];
 
     /**
      * $access only answers me() here; one is built (no Chat roles needed)
-     * when none is passed. $attachments lists each message's files; one is
-     * built over the same Access and Sealer when none is passed.
+     * when none is passed. $attachments lists each message's files and
+     * $reactions each message's reaction counts and my own; either is
+     * built over the same Access when none is passed.
      */
-    public function __construct(Core $core, Sealer $sealer, ?Access $access = null, ?Attachments $attachments = null)
+    public function __construct(Core $core, Sealer $sealer, ?Access $access = null, ?Attachments $attachments = null, ?Reactions $reactions = null)
     {
         $this->core        = $core;
         $this->sealer      = $sealer;
         $this->access      = $access ?? new Access($core, []);
         $this->attachments = $attachments;
+        $this->reactions   = $reactions;
     }
 
     /** @return array<int,string> id => "First Last", one query */
@@ -136,20 +139,30 @@ final class Presenter
         return $ids === [] ? $body : self::render_mentions($body, $this->names($ids));
     }
 
-    /** Several rows: their authors' names in one query, their files in one more. */
+    /** Several rows: their authors' names in one query, their files and my reactions one more each. */
     public function messages(array $rows): array
     {
         $this->names(array_column($rows, 'user_id'));
-        $files = $this->attachments()->for_messages(array_column($rows, 'chat_messages_id'));
+        $ids   = array_column($rows, 'chat_messages_id');
+        $files = $this->attachments()->for_messages($ids);
+        $mine  = $this->reactions()->mine($ids);
 
         return array_map(
-            fn(array $row): array => $this->message($row, $files[(int) ($row['chat_messages_id'] ?? 0)] ?? []),
+            fn(array $row): array => $this->message(
+                $row,
+                $files[(int) ($row['chat_messages_id'] ?? 0)] ?? [],
+                $mine[(int) ($row['chat_messages_id'] ?? 0)] ?? []
+            ),
             $rows
         );
     }
 
-    /** $files: this message's attachments as Attachments::for_messages() lists them; looked up when null. */
-    public function message(array $row, ?array $files = null): array
+    /**
+     * $files: this message's attachments as Attachments::for_messages() lists
+     * them; looked up when null. $my_reactions: the emoji I reacted with on
+     * this message, as Reactions::mine() lists them; looked up when null.
+     */
+    public function message(array $row, ?array $files = null, ?array $my_reactions = null): array
     {
         $user_id = (int) ($row['user_id'] ?? 0);
         $deleted = ($row['deleted_at'] ?? null) !== null;
@@ -193,6 +206,7 @@ final class Presenter
             'parent_id'       => (int) ($row['parent_id'] ?? 0),
             'reply_count'     => (int) ($row['reply_count'] ?? 0),
             'reactions'       => is_array($reactions) ? $reactions : [],
+            'my_reactions'    => $deleted ? [] : ($my_reactions ?? $this->my_reactions_of((int) ($row['chat_messages_id'] ?? 0))),
             'attachments'     => $deleted ? [] : ($files ?? $this->files_of((int) ($row['chat_messages_id'] ?? 0))),
             'mentions'        => array_values(array_unique($mentions)),
             // name => user id, for the composer only (chat.js's Edit seeds
@@ -314,9 +328,19 @@ final class Presenter
         return $message_id > 0 ? ($this->attachments()->for_messages([$message_id])[$message_id] ?? []) : [];
     }
 
+    private function my_reactions_of(int $message_id): array
+    {
+        return $message_id > 0 ? ($this->reactions()->mine([$message_id])[$message_id] ?? []) : [];
+    }
+
     private function attachments(): Attachments
     {
         return $this->attachments ??= new Attachments($this->core, $this->access, $this->sealer);
+    }
+
+    private function reactions(): Reactions
+    {
+        return $this->reactions ??= new Reactions($this->core, $this->access);
     }
 
     private static function iso(string $datetime): string

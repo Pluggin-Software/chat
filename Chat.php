@@ -41,7 +41,7 @@ class Chat extends Modules implements ModulesInterface
         'ajax_people', 'ajax_start', 'ajax_leave', 'ajax_mute_conversation',
         'ajax_mark_read', 'ajax_browse_rooms', 'ajax_rejoin', 'widget',
         'ajax_edit', 'ajax_delete', 'ajax_block', 'ajax_unblock', 'ajax_blocked',
-        'ajax_search', 'ajax_members', 'ajax_upload', 'rout_file',
+        'ajax_search', 'ajax_members', 'ajax_upload', 'rout_file', 'ajax_react',
     ];
 
     /** Poll interval (core_settings chat_poll_seconds), seconds. */
@@ -580,6 +580,26 @@ class Chat extends Modules implements ModulesInterface
         return $this->json(['ok' => true, 'message' => $this->messages()->message($id)]);
     }
 
+    /**
+     * One of the eight reactions on a message, toggled: on if I had not
+     * reacted with it, off if I had. Refused the same way a send would be
+     * for a muted person or a non-poster, and for a deleted message.
+     */
+    public function ajax_react($get = [], $post = [])
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        $id     = (int) ($post['message_id'] ?? 0);
+        $result = $this->reactions()->toggle($id, (string) ($post['emoji'] ?? ''));
+        if (!$result['ok']) {
+            return $this->json_error($result['message'], $result['message'] === Access::NOT_THERE ? 403 : 400);
+        }
+
+        return $this->json(['ok' => true, 'counts' => $result['counts'], 'mine' => $result['mine']]);
+    }
+
     /** Refuses their DMs both ways from now on, hides them from ajax_people, and stops their bells to me. */
     public function ajax_block($get = [], $post = [])
     {
@@ -1007,12 +1027,17 @@ class Chat extends Modules implements ModulesInterface
 
     private function presenter(): Presenter
     {
-        return $this->part('presenter', fn() => new Presenter($this->core, $this->sealer(), $this->access(), $this->attachments()));
+        return $this->part('presenter', fn() => new Presenter($this->core, $this->sealer(), $this->access(), $this->attachments(), $this->reactions()));
     }
 
     private function attachments(): Attachments
     {
         return $this->part('attachments', fn() => new Attachments($this->core, $this->access(), $this->sealer(), null, $this->flood(), $this->ini()));
+    }
+
+    private function reactions(): Reactions
+    {
+        return $this->part('reactions', fn() => new Reactions($this->core, $this->access()));
     }
 
     /** null: Attachments reads PHP's upload limits with ini_get(); a test hands in a fixed reader. */

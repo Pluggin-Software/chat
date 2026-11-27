@@ -9,6 +9,7 @@ use estuaries_modules\Chat\Conversations;
 use estuaries_modules\Chat\Messages;
 use estuaries_modules\Chat\Moderation;
 use estuaries_modules\Chat\Notifier;
+use estuaries_modules\Chat\Reactions;
 use estuaries_modules\Chat\Sealer;
 use Tests\Support\MemoryFlood;
 
@@ -70,6 +71,11 @@ trait ChatParts
     protected function moderation(): Moderation
     {
         return new Moderation($this->core, $this->access());
+    }
+
+    protected function reactions(): Reactions
+    {
+        return new Reactions($this->core, $this->access());
     }
 
     protected function search(): ChatSearch

@@ -37,6 +37,20 @@
     var URL_SPLIT = /(\bhttps?:\/\/[^\s<]+)/;
     var MENTION_TOKEN = /@\[([^\]]{1,80})\]\(user:(\d+)\)/g;
 
+    // The fixed set of eight reactions (Reactions::ALLOWED on the server,
+    // in the same order): the picker shows all eight, a pill only the ones
+    // with a count.
+    var REACTIONS = [
+        {emoji: '👍', label: 'thumbs up'},
+        {emoji: '❤️', label: 'heart'},
+        {emoji: '😂', label: 'laughing'},
+        {emoji: '🎉', label: 'party'},
+        {emoji: '😮', label: 'surprised'},
+        {emoji: '😢', label: 'sad'},
+        {emoji: '🙏', label: 'thank you'},
+        {emoji: '👀', label: 'eyes'}
+    ];
+
     var state = {
         open: 0,          // the open conversation, 0 for none
         gen: 0,           // bumped by every open and close; an answer asked under another gen is dropped
@@ -747,6 +761,10 @@
             li.appendChild(filesNode(m.attachments));
         }
 
+        if (m.id && !m.deleted) {
+            li.appendChild(reactionsNode(m));
+        }
+
         if (m.reply_count > 0) {
             var replies = document.createElement('div');
             replies.className = 'chat-msg-replies';
@@ -1078,6 +1096,187 @@
             return Math.round(n / 1024) + ' KB';
         }
         return (Math.round(n / 1024 / 1024 * 10) / 10) + ' MB';
+    }
+
+    /* ------------------------------------------------------- reactions */
+
+    /**
+     * A message's reaction pills plus the "add a reaction" button that
+     * opens a small picker of the eight allowed emoji. The button shows on
+     * hover/focus (chat.css) and is always shown on a touch device.
+     */
+    function reactionsNode(m) {
+        var wrap = document.createElement('div');
+        wrap.className = 'chat-msg-reactions';
+
+        var canReact = !!(state.conv && state.conv.can_post);
+        var counts = m.reactions || {};
+        var mine = m.my_reactions || [];
+        REACTIONS.forEach(function (r) {
+            var n = counts[r.emoji] || 0;
+            if (n > 0) {
+                wrap.appendChild(reactionPill(r, n, mine.indexOf(r.emoji) !== -1, canReact));
+            }
+        });
+
+        var addBtn = document.createElement('button');
+        addBtn.type = 'button';
+        addBtn.className = 'chat-icon-btn chat-msg-react-btn';
+        addBtn.title = 'Add a reaction';
+        addBtn.setAttribute('aria-label', 'Add a reaction');
+        addBtn.setAttribute('aria-haspopup', 'true');
+        addBtn.setAttribute('aria-expanded', 'false');
+        addBtn.disabled = !canReact;
+        var icon = document.createElement('i');
+        icon.className = 'fa-regular fa-face-smile';
+        icon.setAttribute('aria-hidden', 'true');
+        addBtn.appendChild(icon);
+        wrap.appendChild(addBtn);
+
+        var picker = document.createElement('div');
+        picker.className = 'chat-react-picker';
+        picker.setAttribute('role', 'menu');
+        picker.hidden = true;
+        REACTIONS.forEach(function (r) {
+            picker.appendChild(reactionPickerItem(r));
+        });
+        wrap.appendChild(picker);
+
+        addBtn.addEventListener('click', function (e) {
+            e.stopPropagation();
+            var opening = picker.hidden;
+            closeAllReactionPickers();
+            picker.hidden = !opening;
+            addBtn.setAttribute('aria-expanded', opening ? 'true' : 'false');
+        });
+
+        return wrap;
+    }
+
+    function reactionPill(r, n, mine, canReact) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'chat-reaction-pill' + (mine ? ' is-mine' : '');
+        b.disabled = !canReact;
+        b.setAttribute('data-react-emoji', r.emoji);
+        b.setAttribute('aria-pressed', mine ? 'true' : 'false');
+        b.setAttribute('aria-label', r.label + ', ' + n + (n === 1 ? ' reaction' : ' reactions') + (mine ? ', yours' : ''));
+        var e = document.createElement('span');
+        e.className = 'chat-reaction-emoji';
+        e.textContent = r.emoji;
+        b.appendChild(e);
+        var count = document.createElement('span');
+        count.className = 'chat-reaction-count';
+        count.textContent = String(n);
+        b.appendChild(count);
+        return b;
+    }
+
+    function reactionPickerItem(r) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'chat-react-picker-item';
+        b.setAttribute('role', 'menuitem');
+        b.setAttribute('data-react-emoji', r.emoji);
+        b.setAttribute('aria-label', r.label);
+        b.title = r.label;
+        b.textContent = r.emoji;
+        return b;
+    }
+
+    function closeAllReactionPickers() {
+        Array.prototype.forEach.call(el.messages.querySelectorAll('.chat-react-picker'), function (p) {
+            p.hidden = true;
+        });
+        Array.prototype.forEach.call(el.messages.querySelectorAll('.chat-msg-react-btn'), function (b) {
+            b.setAttribute('aria-expanded', 'false');
+        });
+    }
+
+    document.addEventListener('click', function (e) {
+        if (!e.target.closest('.chat-msg-reactions')) {
+            closeAllReactionPickers();
+        }
+    });
+
+    el.messages.addEventListener('click', function (e) {
+        var btn = e.target.closest('[data-react-emoji]');
+        if (!btn || btn.disabled) {
+            return;
+        }
+        e.stopPropagation();
+        var li = btn.closest('.chat-msg');
+        var mid = li ? parseInt(li.getAttribute('data-message-id'), 10) : 0;
+        if (!mid) {
+            return;
+        }
+        var emoji = btn.getAttribute('data-react-emoji');
+        closeAllReactionPickers();
+        toggleReaction(mid, emoji);
+    });
+
+    /**
+     * Optimistic: the pill moves at once, then the request reconciles it
+     * with the server's own counts (or, on failure, puts back what was
+     * there before).
+     */
+    function toggleReaction(mid, emoji) {
+        var m = byId[mid];
+        if (!m || !state.conv || !state.conv.can_post) {
+            return;
+        }
+        var prevCounts = m.reactions || {};
+        var prevMine = m.my_reactions || [];
+
+        var mine = prevMine.slice();
+        var counts = $.extend({}, prevCounts);
+        var i = mine.indexOf(emoji);
+        if (i === -1) {
+            mine.push(emoji);
+            counts[emoji] = (counts[emoji] || 0) + 1;
+        } else {
+            mine.splice(i, 1);
+            counts[emoji] = Math.max(0, (counts[emoji] || 0) - 1);
+            if (!counts[emoji]) {
+                delete counts[emoji];
+            }
+        }
+        applyReactions(mid, counts, mine);
+
+        call('ajax_react', {message_id: mid, emoji: emoji})
+            .done(function (r) {
+                applyReactions(mid, r.counts || {}, r.mine || []);
+            })
+            .fail(function (xhr) {
+                applyReactions(mid, prevCounts, prevMine);
+                if (xhr.status === 401) {
+                    signedOut();
+                    return;
+                }
+                setStatus(refusal(xhr, "That reaction couldn't be saved"));
+                setTimeout(function () { setStatus(''); }, 4000);
+            });
+    }
+
+    /** Redraws one message's reaction row in place, without touching the rest of it. */
+    function applyReactions(mid, counts, mine) {
+        var m = byId[mid];
+        if (!m) {
+            return;
+        }
+        m.reactions = counts;
+        m.my_reactions = mine;
+        var li = findMessage(mid);
+        if (!li) {
+            return;
+        }
+        var old = li.querySelector('.chat-msg-reactions');
+        var fresh = reactionsNode(m);
+        if (old) {
+            old.replaceWith(fresh);
+        } else {
+            li.appendChild(fresh);
+        }
     }
 
     /* --------------------------------------------------------- uploads */

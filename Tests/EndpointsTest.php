@@ -216,6 +216,37 @@ final class EndpointsTest extends TestCase
         $this->assertSame("You're sending messages too fast — wait a moment", $out['message']);
     }
 
+    public function testReactingToggleAndTheMessageCarriesBothInAPoll(): void
+    {
+        $room = $this->room();
+        $id   = $this->call('ajax_send', ['conversation_id' => $room, 'body' => 'the buoy reading'])['message']['id'];
+
+        $on = $this->call('ajax_react', ['message_id' => $id, 'emoji' => '👍']);
+        $this->assertTrue($on['ok']);
+        $this->assertSame(['👍' => 1], $on['counts']);
+        $this->assertSame(['👍'], $on['mine']);
+
+        $poll = $this->call('ajax_poll', ['conversation_id' => $room, 'after_id' => $id, 'since' => date('Y-m-d H:i:s', time() - 60)]);
+        $this->assertSame(['👍' => 1], $poll['changed'][0]['reactions']);
+        $this->assertSame(['👍'], $poll['changed'][0]['my_reactions']);
+
+        $off = $this->call('ajax_react', ['message_id' => $id, 'emoji' => '👍']);
+        $this->assertTrue($off['ok']);
+        $this->assertSame([], $off['counts']);
+        $this->assertSame([], $off['mine']);
+    }
+
+    public function testReactingWithAnEmojiOutsideTheAllowedSetIsRefused(): void
+    {
+        $room = $this->room();
+        $id   = $this->call('ajax_send', ['conversation_id' => $room, 'body' => 'the buoy reading'])['message']['id'];
+
+        $out = $this->call('ajax_react', ['message_id' => $id, 'emoji' => '🚀']);
+
+        $this->assertSame(400, $this->chat->response_status);
+        $this->assertSame(['ok' => false, 'message' => "That reaction isn't available"], $out);
+    }
+
     public function testPeopleFollowsTheSharedRoomRule(): void
     {
         // the default rule: only people I share a room with. The one room is

@@ -667,6 +667,107 @@
     color: var(--chat-primary);
 }
 
+/* ---------- reactions ---------- */
+
+.chat-msg-reactions {
+    position: relative;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    margin-top: 4px;
+}
+
+.chat-reaction-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 8px;
+    border: 1px solid var(--chat-line);
+    border-radius: 999px;
+    background: var(--chat-card);
+    color: var(--chat-ink);
+    font: inherit;
+    font-size: 0.82em;
+    line-height: 1.8;
+    cursor: pointer;
+}
+
+.chat-reaction-pill:hover {
+    background: var(--chat-tint);
+}
+
+.chat-reaction-pill.is-mine {
+    border-color: var(--chat-primary);
+    background: var(--chat-tint);
+    color: var(--chat-primary);
+}
+
+.chat-reaction-pill:disabled {
+    cursor: default;
+    opacity: 0.7;
+}
+
+.chat-reaction-count {
+    font-weight: 600;
+}
+
+.chat-msg-react-btn {
+    width: 26px;
+    height: 26px;
+    font-size: 0.8rem;
+    opacity: 0;
+}
+
+.chat-msg:hover .chat-msg-react-btn,
+.chat-msg-react-btn[aria-expanded="true"],
+.chat-msg:focus-within .chat-msg-react-btn {
+    opacity: 1;
+}
+
+.chat-msg-react-btn:disabled {
+    display: none;
+}
+
+/* no hover on a touch device: the button is always there to tap */
+@media (hover: none) {
+    .chat-msg-react-btn {
+        opacity: 1;
+    }
+}
+
+.chat-react-picker {
+    position: absolute;
+    left: 0;
+    bottom: 32px;
+    z-index: 5;
+    display: flex;
+    gap: 2px;
+    padding: 4px;
+    border: 1px solid var(--chat-line);
+    border-radius: 999px;
+    background: var(--chat-card);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.1);
+}
+
+.chat-react-picker-item {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    border: 0;
+    border-radius: 50%;
+    background: none;
+    font-size: 1.1rem;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.chat-react-picker-item:hover {
+    background: var(--chat-tint);
+}
+
 .chat-msg--pending {
     opacity: 0.65;
 }
