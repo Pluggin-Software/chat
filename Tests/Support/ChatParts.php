@@ -30,12 +30,21 @@ trait ChatParts
 
     /**
      * Hands Chat (the orchestrator) the same recording bells and in-memory
-     * flood counter, so its handlers never reach a real CoreNotifications.
+     * flood counter, so its handlers never reach a real CoreNotifications,
+     * and fixed PHP upload limits (64M each, well above Chat's 10 MB
+     * default), so what the page reports never depends on this machine's
+     * php.ini.
      */
     protected function wireChat(): void
     {
         (new \ReflectionProperty(\estuaries_modules\Chat\Chat::class, 'parts'))
-            ->setValue($this->chat, ['bells' => $this->bells, 'flood' => $this->flood]);
+            ->setValue($this->chat, ['bells' => $this->bells, 'flood' => $this->flood, 'ini' => self::fixedIni()]);
+    }
+
+    /** php.ini as Chat's tests see it: upload_max_filesize and post_max_size both 64M. */
+    protected static function fixedIni(): \Closure
+    {
+        return static fn(string $key): string => '64M';
     }
 
     protected function access(): Access

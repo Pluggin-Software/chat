@@ -48,17 +48,12 @@ final class AttachmentsTest extends TestCase
         Settings::forget();
     }
 
-    /** php.ini as these tests see it: limits well above Chat's own. */
-    private static function roomyIni(): \Closure
-    {
-        return static fn(string $key): string => '64M';
-    }
 
     private function attachments(?\Closure $ini = null): Attachments
     {
         // every scratch file counts as a browser upload here
         return new Attachments($this->core, $this->access(), $this->sealer(), static fn(string $path): bool => is_file($path),
-            $this->flood, $ini ?? self::roomyIni());
+            $this->flood, $ini ?? self::fixedIni());
     }
 
     private function messagesWith(Attachments $attachments): Messages
@@ -317,6 +312,20 @@ final class AttachmentsTest extends TestCase
         $this->assertSame('That file is over 2 MB.', $result['message']);
     }
 
+    /** The page's boot number is the effective one: Chat's own Attachments, under php.ini reporting 2M. */
+    public function testThePageReportsWhatPhpWillLetArrive(): void
+    {
+        $property = new \ReflectionProperty(\estuaries_modules\Chat\Chat::class, 'parts');
+        $parts    = $property->getValue($this->chat);
+        $parts['ini'] = static fn(string $key): string => '2M';
+        $property->setValue($this->chat, $parts);
+
+        $html = $this->chat->rout_index([], []);
+        preg_match('#<script type="application/json" id="chat-boot">(.*?)</script>#s', $html, $m);
+
+        $this->assertSame(1, json_decode($m[1], true)['max_upload_mb'], '2M upload, 2M post less 1 MB');
+    }
+
     public function testAStoredNameThatIsNotOursIsNeverOpened(): void
     {
         $room = $this->room();
@@ -332,7 +341,7 @@ final class AttachmentsTest extends TestCase
     {
         $room        = $this->room();
         $attachments = new Attachments($this->core, $this->access(), $this->sealer(), static fn(string $path): bool => false,
-            $this->flood, self::roomyIni());
+            $this->flood, self::fixedIni());
 
         $result = $attachments->upload($room, $this->file('buoy.png', $this->png()));
 
@@ -650,7 +659,7 @@ final class AttachmentsTest extends TestCase
         $property = new \ReflectionProperty(\estuaries_modules\Chat\Chat::class, 'parts');
         $parts    = $property->getValue($this->chat);
         $parts['attachments'] = new Attachments($this->core, new Access($this->core, $this->chat->module_config['roles']),
-            $this->sealer(), static fn(string $path): bool => is_file($path), $this->flood, self::roomyIni());
+            $this->sealer(), static fn(string $path): bool => is_file($path), $this->flood, self::fixedIni());
         $property->setValue($this->chat, $parts);
     }
 }

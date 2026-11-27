@@ -1012,7 +1012,13 @@ class Chat extends Modules implements ModulesInterface
 
     private function attachments(): Attachments
     {
-        return $this->part('attachments', fn() => new Attachments($this->core, $this->access(), $this->sealer(), null, $this->flood()));
+        return $this->part('attachments', fn() => new Attachments($this->core, $this->access(), $this->sealer(), null, $this->flood(), $this->ini()));
+    }
+
+    /** null: Attachments reads PHP's upload limits with ini_get(); a test hands in a fixed reader. */
+    private function ini(): ?callable
+    {
+        return $this->parts['ini'] ?? null;
     }
 
     private function notifier(): Notifier
