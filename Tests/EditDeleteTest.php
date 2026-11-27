@@ -144,6 +144,60 @@ final class EditDeleteTest extends TestCase
         $this->assertSame(Access::NOT_THERE, $result['message']);
     }
 
+    /** An edit is a post: whatever refuses a new message refuses an edit, in the same words. */
+    public function testAMutedAuthorCannotEdit(): void
+    {
+        $room = $this->room();
+        $id = $this->messages()->send($room, 'before the mute')['id'];
+        $this->mute(42);
+
+        $result = $this->messages()->edit($id, 'after the mute');
+
+        $this->assertFalse($result['ok']);
+        $this->assertSame("You've been muted", $result['message']);
+        $this->assertSame('before the mute', $this->messages()->message($id)['body']);
+    }
+
+    public function testAnEditInAnArchivedRoomIsRefused(): void
+    {
+        $room = $this->room();
+        $id = $this->messages()->send($room, 'before the archive')['id'];
+        $this->db->update('UPDATE chat_conversations SET archived_at = :t WHERE chat_conversations_id = :c',
+            ['t' => date('Y-m-d H:i:s'), 'c' => $room]);
+
+        $result = $this->messages()->edit($id, 'after the archive');
+
+        $this->assertFalse($result['ok']);
+        $this->assertSame("You can't post in this room", $result['message']);
+        $this->assertSame('before the archive', $this->messages()->message($id)['body']);
+    }
+
+    public function testAnEditInABlockedDmIsRefused(): void
+    {
+        $this->anyoneMayDm();
+        $dm = $this->conversations()->start_direct([43])['id'];
+        $id = $this->messages()->send($dm, 'before the block')['id'];
+        $this->block(43, 42);
+
+        $result = $this->messages()->edit($id, 'after the block');
+
+        $this->assertFalse($result['ok']);
+        $this->assertSame("You can't message this person", $result['message']);
+        $this->assertSame('before the block', $this->messages()->message($id)['body']);
+    }
+
+    public function testTheAuthorCheckComesBeforeThePostCheck(): void
+    {
+        $room = $this->room();
+        $id = $this->messages()->send($room, 'mine')['id'];
+        $this->mute(43);
+
+        $this->actAs(43, [3]);
+        $result = $this->messages()->edit($id, 'theirs');
+
+        $this->assertSame('You can only edit your own messages', $result['message']);
+    }
+
     public function testEditNotifiesOnlyTheNewlyAddedMention(): void
     {
         $this->anyoneMayDm();

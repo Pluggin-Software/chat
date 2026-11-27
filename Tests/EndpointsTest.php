@@ -322,10 +322,10 @@ final class EndpointsTest extends TestCase
     public function testMarkReadMovesMyPosition(): void
     {
         $room = $this->room();
+        $this->call('ajax_mute_conversation', ['conversation_id' => $room, 'muted' => '0']);   // makes my row, read up to the (empty) room's newest
         $this->actAs(43, [3]);
         $id = $this->call('ajax_send', ['conversation_id' => $room, 'body' => 'new'])['message']['id'];
         $this->actAs(42, [3]);
-        $this->call('ajax_mute_conversation', ['conversation_id' => $room, 'muted' => '0']);   // makes my row, read up to 0
         $this->assertSame(1, $this->call('ajax_bootstrap')['list'][0]['unread']);
 
         $this->assertTrue($this->call('ajax_mark_read', ['conversation_id' => $room, 'up_to_id' => $id])['ok']);

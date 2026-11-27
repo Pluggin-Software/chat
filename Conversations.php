@@ -377,14 +377,18 @@ final class Conversations
 
     public function set_muted(int $conversation_id, bool $muted): void
     {
-        $me = $this->access->me();
-        if ($this->readable($conversation_id) === null) {
+        $me   = $this->access->me();
+        $conv = $this->readable($conversation_id);
+        if ($conv === null) {
             return;
         }
 
         $row = $this->my_row($conversation_id, $me);
         if ($row === null) {
-            $this->add_member($conversation_id, $me, 'member', 0, $muted);
+            // a room never opened counts as read, so the row made here starts
+            // at its newest message — never at 0, which would light up every
+            // message the room has ever had as unread
+            $this->add_member($conversation_id, $me, 'member', (int) $conv['last_message_id'], $muted);
 
             return;
         }

@@ -83,6 +83,23 @@ final class PackageTest extends TestCase
         }
     }
 
+    /**
+     * Under the table's utf8mb4_unicode_ci, MySQL compares seven of the eight
+     * reaction emoji as equal: a second reaction collides with the first on
+     * the primary key and the GROUP BY merges their counts. The column must
+     * be binary. (SQLite compares bytes, so only the install script can
+     * carry this — proven on MySQL 8 with temporary tables, 2026-11-27.)
+     */
+    public function testReactionEmojiColumnIsBinary(): void
+    {
+        $sql = (string) file_get_contents($this->moduleDir . '/assets/install/chat_reactions.sql');
+
+        self::assertMatchesRegularExpression(
+            '/^\s*`emoji`\s+VARCHAR\(32\)\s+CHARACTER SET utf8mb4\s+COLLATE utf8mb4_bin\s+NOT NULL\b/mi',
+            $sql
+        );
+    }
+
     public function testNoHardcodedModulePaths(): void
     {
         $it = new \RecursiveIteratorIterator(

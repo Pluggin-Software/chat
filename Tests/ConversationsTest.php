@@ -310,6 +310,22 @@ final class ConversationsTest extends TestCase
         $this->assertSame(1, $this->conversations()->list_for_me()[0]['unread']);
     }
 
+    /** A room never opened counts as read: muting it first must not make every old message unread. */
+    public function testMutingARoomINeverOpenedStartsMyRowAtItsNewestMessage(): void
+    {
+        $room = $this->room();
+        $this->actAs(43, [3]);
+        $this->messages()->send($room, 'one');
+        $last = $this->messages()->send($room, 'two')['id'];
+        $this->actAs(42, [3]);
+
+        $this->conversations()->set_muted($room, true);
+
+        $row = $this->db->select('SELECT last_read_id, muted FROM chat_members WHERE conversation_id = :c AND user_id = 42', ['c' => $room], true);
+        $this->assertSame([$last, 1], [(int) $row['last_read_id'], (int) $row['muted']]);
+        $this->assertSame(0, $this->conversations()->list_for_me()[0]['unread']);
+    }
+
     public function testLeavingARoomHidesItKeepingMyRoleAndMute(): void
     {
         $this->actAs(42, [3, self::ROOM_CREATOR]);

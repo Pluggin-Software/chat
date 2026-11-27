@@ -1498,6 +1498,22 @@ class Chat extends Modules implements ModulesInterface
         return $name . ': ' . $truncated;
     }
 
+    /**
+     * The widget's clock: null is the real time. A test sets it (by
+     * reflection — it is no part of the request surface) so "same day or
+     * not" never depends on when the suite runs.
+     *
+     * @var null|\Closure(): DateTimeImmutable
+     */
+    private ?\Closure $clock = null;
+
+    private function widget_now(): DateTimeImmutable
+    {
+        return $this->clock !== null
+            ? ($this->clock)()
+            : new DateTimeImmutable('now', new DateTimeZone('UTC'));
+    }
+
     /** Same day as now, in the site's timezone -> "3:45 pm"; otherwise "Nov 12". */
     private function relative_time(string $iso_created, DateTimeZone $zone): string
     {
@@ -1507,7 +1523,7 @@ class Chat extends Modules implements ModulesInterface
         }
 
         $dt  = (new DateTimeImmutable('@' . $ts))->setTimezone($zone);
-        $now = (new DateTimeImmutable('now', new DateTimeZone('UTC')))->setTimezone($zone);
+        $now = $this->widget_now()->setTimezone($zone);
 
         return $dt->format('Ymd') === $now->format('Ymd') ? $dt->format('g:i a') : $dt->format('M j');
     }

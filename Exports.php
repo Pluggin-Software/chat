@@ -103,14 +103,14 @@ final class Exports
 
     /* ----------------------------------------------------------- officers */
 
-    /** Whether this account may run a records export: a chat_records_officers row, nothing else. */
+    /** Whether this account may run a records export: an open chat_records_officers stint, nothing else. */
     public function is_officer(int $user_id): bool
     {
         if ($user_id < 1) {
             return false;
         }
         $row = $this->core->db->select(
-            'SELECT user_id FROM chat_records_officers WHERE user_id = :u AND revoked_at IS NULL',
+            'SELECT chat_records_officers_id FROM chat_records_officers WHERE user_id = :u AND revoked_at IS NULL LIMIT 1',
             ['u' => $user_id],
             true
         );
@@ -119,9 +119,9 @@ final class Exports
     }
 
     /**
-     * Super User only; granting twice is fine. Someone revoked before is
-     * reactivated: their one row gets the new grant, and the revoke is
-     * cleared (the row keeps the latest grant and the latest revoke).
+     * Super User only; granting someone who is an officer now changes
+     * nothing. Each grant otherwise starts a new stint (a new row), so a
+     * past officer granted again keeps every earlier stint on the record.
      *
      * @return array{ok:bool, message?:string}
      */
@@ -138,25 +138,18 @@ final class Exports
             return ['ok' => true];
         }
 
-        $past = $this->core->db->select('SELECT user_id FROM chat_records_officers WHERE user_id = :u', ['u' => $user_id], true);
-        $ok   = (is_array($past) && $past !== [])
-            ? $this->core->db->update(
-                'UPDATE chat_records_officers SET granted_by = :by, granted_at = :now, revoked_at = NULL, revoked_by = NULL
-                 WHERE user_id = :u',
-                ['u' => $user_id, 'by' => $me, 'now' => self::now()]
-            )
-            : $this->core->db->insert(
-                'INSERT INTO chat_records_officers (user_id, granted_by, granted_at) VALUES (:u, :by, :now)',
-                ['u' => $user_id, 'by' => $me, 'now' => self::now()]
-            );
+        $ok = $this->core->db->insert(
+            'INSERT INTO chat_records_officers (user_id, granted_by, granted_at) VALUES (:u, :by, :now)',
+            ['u' => $user_id, 'by' => $me, 'now' => self::now()]
+        );
 
         return $ok ? ['ok' => true] : ['ok' => false, 'message' => "That couldn't be saved. Try again."];
     }
 
     /**
-     * Super User only. The row stays, marked revoked (who and when), so the
-     * Officers screen can list past officers; revoking someone who is not
-     * an officer now is fine and changes nothing.
+     * Super User only. The open stint stays, marked revoked (who and when),
+     * so the Officers screen can list past stints; revoking someone who is
+     * not an officer now is fine and changes nothing.
      *
      * @return array{ok:bool, message?:string}
      */
@@ -176,11 +169,12 @@ final class Exports
     }
 
     /**
-     * The officers now (or, $past, the ones revoked), named, with who
-     * granted each and when, and for a past one who revoked it and when;
-     * [] for anyone but a Super User.
+     * The open stints (or, $past, every closed one — a person granted and
+     * revoked twice appears twice), named, with who granted each and when,
+     * and for a past one who revoked it and when; [] for anyone but a Super
+     * User.
      *
-     * @return list<array{user_id:int, name:string, granted_by:string, granted_at:string, revoked_by:string, revoked_at:string}>
+     * @return list<array{id:int, user_id:int, name:string, granted_by:string, granted_at:string, revoked_by:string, revoked_at:string}>
      */
     public function officers(bool $past = false): array
     {
@@ -189,8 +183,10 @@ final class Exports
         }
 
         $rows = $this->core->db->select(
-            'SELECT user_id, granted_by, granted_at, revoked_by, revoked_at FROM chat_records_officers WHERE '
-            . ($past ? 'revoked_at IS NOT NULL ORDER BY revoked_at DESC, user_id' : 'revoked_at IS NULL ORDER BY granted_at, user_id')
+            'SELECT chat_records_officers_id, user_id, granted_by, granted_at, revoked_by, revoked_at FROM chat_records_officers WHERE '
+            . ($past
+                ? 'revoked_at IS NOT NULL ORDER BY revoked_at DESC, chat_records_officers_id DESC'
+                : 'revoked_at IS NULL ORDER BY granted_at, chat_records_officers_id')
         ) ?: [];
         $names = Presenter::lookup_names($this->core, array_merge(
             array_column($rows, 'user_id'), array_column($rows, 'granted_by'), array_column($rows, 'revoked_by')
@@ -199,6 +195,7 @@ final class Exports
         $out = [];
         foreach ($rows as $row) {
             $out[] = [
+                'id'         => (int) $row['chat_records_officers_id'],
                 'user_id'    => (int) $row['user_id'],
                 'name'       => $names[(int) $row['user_id']] ?? Presenter::NOBODY,
                 'granted_by' => $names[(int) $row['granted_by']] ?? Presenter::NOBODY,
@@ -224,7 +221,7 @@ final class Exports
             'SELECT u.user_id, u.user_first, u.user_last
              FROM users u JOIN user_registry r ON r.user_id = u.user_id
              LEFT JOIN chat_records_officers o ON o.user_id = u.user_id AND o.revoked_at IS NULL
-             WHERE r.active = 1 AND r.deleted = 0 AND o.user_id IS NULL
+             WHERE r.active = 1 AND r.deleted = 0 AND o.chat_records_officers_id IS NULL
              ORDER BY u.user_last, u.user_first, u.user_id'
         ) ?: [];
 

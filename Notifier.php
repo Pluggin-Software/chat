@@ -18,6 +18,11 @@ use estuaries\CoreNotifications;
  * who muted the conversation unless they were mentioned. A room message with
  * no mention and no thread rings nobody.
  *
+ * A bell never carries the message: its title and content name only who
+ * wrote and where (CoreNotifications keeps them in the clear, where the
+ * sealed body must not leak). The message is read by opening the
+ * conversation.
+ *
  * One bell per recipient, tokened chat_c{conversation}_u{recipient}, so
  * opening the conversation clears that person's bells. A new bell replaces
  * the one before it under the same token (core's delete_notification()), so
@@ -25,8 +30,6 @@ use estuaries\CoreNotifications;
  */
 final class Notifier
 {
-    private const CONTENT_LENGTH = 120;
-
     private Core $core;
     private Access $access;
     private string $chat_url;
@@ -48,10 +51,9 @@ final class Notifier
     /**
      * @param array $conv          the chat_conversations row
      * @param array $message       at least chat_messages_id, user_id, parent_id
-     * @param string $plain_body   the body as typed (mention tokens included)
      * @param list<int> $mentioned_ids already filtered to people who can read
      */
-    public function message_sent(array $conv, array $message, string $plain_body, array $mentioned_ids): void
+    public function message_sent(array $conv, array $message, array $mentioned_ids): void
     {
         $conversation_id = (int) ($conv['chat_conversations_id'] ?? 0);
         $kind            = (string) ($conv['kind'] ?? '');
@@ -104,7 +106,7 @@ final class Notifier
             $recipients[$id] = $reason;
         }
 
-        $this->notify($conv, $sender, $conversation_id, $plain_body, $recipients);
+        $this->notify($conv, $sender, $conversation_id, $recipients);
     }
 
     /**
@@ -114,10 +116,9 @@ final class Notifier
      *
      * @param array $conv         the chat_conversations row
      * @param array $message      at least chat_messages_id, user_id
-     * @param string $plain_body  the edited body as typed (mention tokens included)
      * @param list<int> $new_mentioned_ids
      */
-    public function message_edited(array $conv, array $message, string $plain_body, array $new_mentioned_ids): void
+    public function message_edited(array $conv, array $message, array $new_mentioned_ids): void
     {
         $conversation_id = (int) ($conv['chat_conversations_id'] ?? 0);
         $sender          = (int) ($message['user_id'] ?? 0);
@@ -139,16 +140,16 @@ final class Notifier
             $recipients[$id] = 'mention';
         }
 
-        $this->notify($conv, $sender, $conversation_id, $plain_body, $recipients);
+        $this->notify($conv, $sender, $conversation_id, $recipients);
     }
 
     /**
      * The actual bell, shared by message_sent() and message_edited(): one
-     * notification per recipient, same content/link/place for all of them.
+     * notification per recipient, naming who wrote and where — never what.
      *
      * @param array<int,string> $recipients id => reason ('direct'|'thread'|'mention')
      */
-    private function notify(array $conv, int $sender, int $conversation_id, string $plain_body, array $recipients): void
+    private function notify(array $conv, int $sender, int $conversation_id, array $recipients): void
     {
         if ($recipients === []) {
             return;
@@ -156,13 +157,6 @@ final class Notifier
 
         $kind        = (string) ($conv['kind'] ?? '');
         $sender_name = Presenter::lookup_names($this->core, [$sender])[$sender] ?? Presenter::NOBODY;
-        $mentioned   = Presenter::mention_ids($plain_body);
-        $text        = $mentioned === []
-            ? $plain_body
-            : Presenter::render_mentions($plain_body, Presenter::lookup_names($this->core, $mentioned));
-        // markup-safe text; quotes left alone, since core's badge escapes
-        // them again and an "&#039;" would show through literally
-        $content     = htmlspecialchars(mb_substr($text, 0, self::CONTENT_LENGTH), ENT_NOQUOTES | ENT_SUBSTITUTE, 'UTF-8');
         $link        = rtrim($this->chat_url, '/') . '/m~/c/' . $conversation_id;
         $place       = $this->place_name($conv, $sender);
 
@@ -172,7 +166,7 @@ final class Notifier
             $this->bells()->add_notification(
                 $sender,
                 $this->title($kind, $reason, $sender_name, $place),
-                $content,
+                $this->content($kind, $reason, $sender_name, $place),
                 [$id],
                 $link,
                 'Open',
@@ -194,6 +188,26 @@ final class Notifier
         }
 
         return $name . ' in ' . $place;
+    }
+
+    /**
+     * The bell's content line: who and where, no message text. Markup-safe
+     * (a name or a group's name may hold "<" or "&"); quotes are left alone,
+     * since core's badge escapes them itself.
+     */
+    private function content(string $kind, string $reason, string $name, string $place): string
+    {
+        if ($kind === 'dm') {
+            $line = 'New message from ' . $name;
+        } elseif ($reason === 'mention') {
+            $line = $name . ' mentioned you in ' . $place;
+        } elseif ($reason === 'thread') {
+            $line = $name . ' replied in a thread';
+        } else {
+            $line = $name . ' wrote in ' . $place;
+        }
+
+        return htmlspecialchars($line, ENT_NOQUOTES | ENT_SUBSTITUTE, 'UTF-8');
     }
 
     /** A room's or named group's name; an unnamed group is its members other than the sender. */

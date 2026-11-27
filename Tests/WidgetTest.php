@@ -177,6 +177,35 @@ final class WidgetTest extends TestCase
         $this->assertStringNotContainsString('esx2:', $html);
     }
 
+    /**
+     * A message from today shows its time, an older one its date — decided
+     * against the widget's clock in the site's zone, pinned here either
+     * side of midnight so the test cannot flake on when it runs.
+     */
+    public function testTheTimeIsTheClockOnTheSameDayAndTheDateAfterMidnight(): void
+    {
+        $zone = new \DateTimeZone((string) ($this->core->config['timezone'] ?? 'America/New_York'));
+        $room = $this->room('Buoys');
+        $this->conversations()->mark_read($room, 0);
+        $this->actAs(43, [3]);
+        $id = $this->messages()->send($room, 'late one')['id'];
+        $this->actAs(42, [3]);
+
+        $sent = new \DateTimeImmutable('2026-03-14 23:59:30', $zone);
+        $this->db->update('UPDATE chat_messages SET created_at = :t WHERE chat_messages_id = :id',
+            ['t' => date('Y-m-d H:i:s', $sent->getTimestamp()), 'id' => $id]);
+
+        $clock = new \ReflectionProperty($this->chat, 'clock');
+
+        $clock->setValue($this->chat, static fn(): \DateTimeImmutable => new \DateTimeImmutable('2026-03-14 23:59:59', $zone));
+        $this->assertStringContainsString('11:59 pm', $this->chat->widget());
+
+        $clock->setValue($this->chat, static fn(): \DateTimeImmutable => new \DateTimeImmutable('2026-03-15 00:00:01', $zone));
+        $html = $this->chat->widget();
+        $this->assertStringContainsString('Mar 14', $html);
+        $this->assertStringNotContainsString('11:59 pm', $html);
+    }
+
     public function testPreviewIsTruncatedAtSixtyCharactersWithAnEllipsis(): void
     {
         $room = $this->room('Buoys');

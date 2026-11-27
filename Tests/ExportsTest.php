@@ -457,7 +457,7 @@ final class ExportsTest extends TestCase
         $this->assertFalse($this->exports()->is_officer(self::OFFICER));
     }
 
-    public function testARevokeKeepsTheRecordAndAGrantReactivatesIt(): void
+    public function testARevokeKeepsTheStintAndAGrantStartsANewOne(): void
     {
         $this->actAs(self::SUPER, [1]);
         $this->assertTrue($this->exports()->grant_officer(self::OFFICER)['ok']);
@@ -480,11 +480,24 @@ final class ExportsTest extends TestCase
         $this->user(61, 'Sue', 'Second');
         $this->actAs(61, [1]);
         $this->assertTrue($this->exports()->grant_officer(self::OFFICER)['ok']);
-        $row = $this->db->select('SELECT * FROM chat_records_officers WHERE user_id = :u', ['u' => self::OFFICER], true);
-        $this->assertSame([61, null, null], [(int) $row['granted_by'], $row['revoked_at'], $row['revoked_by']]);
+        $this->assertTrue($this->exports()->grant_officer(self::OFFICER)['ok'], 'granting an officer now changes nothing');
+        $rows = $this->db->select(
+            'SELECT * FROM chat_records_officers WHERE user_id = :u ORDER BY chat_records_officers_id',
+            ['u' => self::OFFICER]
+        );
+        $this->assertCount(2, $rows, 'the first stint is kept; the grant is a second row');
+        $this->assertSame([self::SUPER, self::SUPER], [(int) $rows[0]['granted_by'], (int) $rows[0]['revoked_by']]);
+        $this->assertSame([61, null, null], [(int) $rows[1]['granted_by'], $rows[1]['revoked_at'], $rows[1]['revoked_by']]);
         $this->assertTrue($this->exports()->is_officer(self::OFFICER));
-        $this->assertSame(1, (int) $this->db->select('SELECT COUNT(*) AS n FROM chat_records_officers', [], true)['n']);
-        $this->assertSame([], $this->exports()->officers(true));
+        $this->assertCount(1, $this->exports()->officers());
+        $this->assertCount(1, $this->exports()->officers(true), 'the first stint is still on the record');
+
+        // a second revoke closes only the open stint; both now show as past
+        $this->assertTrue($this->exports()->revoke_officer(self::OFFICER)['ok']);
+        $this->assertFalse($this->exports()->is_officer(self::OFFICER));
+        $past = $this->exports()->officers(true);
+        $this->assertCount(2, $past);
+        $this->assertSame(['Sue Second', 'Sam Super'], [$past[0]['revoked_by'], $past[1]['revoked_by']]);
     }
 
     public function testParticipantsAreToldOnlyOnceTheFileIsBuilt(): void

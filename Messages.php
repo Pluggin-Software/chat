@@ -159,7 +159,6 @@ final class Messages
         $this->notifier()->message_sent(
             $conv,
             ['chat_messages_id' => $id, 'conversation_id' => $conversation_id, 'user_id' => $me, 'parent_id' => $parent_id],
-            $body,
             $mentions
         );
 
@@ -344,6 +343,12 @@ final class Messages
             return self::refuse('You can only edit your own messages');
         }
 
+        // an edit is a post: a muted author, an archived room or a blocked
+        // DM refuses it exactly as it would refuse a new message
+        if (!$this->access->can_post($conv)) {
+            return self::refuse($this->access->why_not_post($conv));
+        }
+
         $body = trim($body);
         if ($body === '') {
             return self::refuse('Delete this message instead of emptying it');
@@ -405,7 +410,6 @@ final class Messages
             $this->notifier()->message_edited(
                 $conv,
                 ['chat_messages_id' => $id, 'conversation_id' => $conversation_id, 'user_id' => $me],
-                $body,
                 $new_mentions
             );
         }

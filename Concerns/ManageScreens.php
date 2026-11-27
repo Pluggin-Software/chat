@@ -676,7 +676,7 @@ trait ManageScreens
         );
     }
 
-    /** Officers whose grant was revoked: the row is kept (Exports::revoke_officer()), so their history is too. */
+    /** Every closed officer stint: a revoke keeps its row (Exports::revoke_officer()), so a person granted twice shows twice. */
     private function past_officers_table(array $src): string
     {
         $zone = $this->site_zone();
@@ -696,7 +696,7 @@ trait ManageScreens
                 'name'    => static fn(array $r): string => mb_strtolower($r['name']),
                 'revoked' => static fn(array $r): string => $r['revoked_at'],
             ],
-            'user_id'
+            'id'
         );
 
         return Templater::fill_template($this->module_path . '/assets/templates/manage-past-officers-table.twig', null, [

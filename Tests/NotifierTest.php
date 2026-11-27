@@ -54,7 +54,7 @@ final class NotifierTest extends TestCase
         $this->assertSame([43], $bell['to']);
         $this->assertSame(42, $bell['author']);
         $this->assertSame('Ada Lovelace sent you a message', $bell['title']);
-        $this->assertSame('Lunch at &lt;b&gt;noon&lt;/b&gt;?', $bell['content']);
+        $this->assertSame('New message from Ada Lovelace', $bell['content']);
         $this->assertSame('/chat/m~/c/' . $dm, $bell['link']);
         $this->assertSame(Notifier::token($dm, 43), $bell['token']);
     }
@@ -66,16 +66,38 @@ final class NotifierTest extends TestCase
         $this->messages()->send($group, 'hi all');
 
         $this->assertEqualsCanonicalizing([43, 44], $this->bells->recipients());
-        $this->assertStringStartsWith('Ada Lovelace in ', $this->bells->added[0]['title']);
+        $this->assertSame('Ada Lovelace in Ben Franklin, Cleo Patra', $this->bells->added[0]['title']);
+        $this->assertSame('Ada Lovelace wrote in Ben Franklin, Cleo Patra', $this->bells->added[0]['content']);
     }
 
-    public function testContentIsTheFirst120Characters(): void
+    /**
+     * CoreNotifications keeps a bell in the clear; the body is sealed. No
+     * bell — DM, group, mention, thread reply, or a mention added by an
+     * edit — may carry any of the message's words in its title or content.
+     */
+    public function testNoBellCarriesTheMessageBody(): void
     {
-        $dm = $this->conversations()->start_direct([43])['id'];
+        $dm    = $this->conversations()->start_direct([43])['id'];
+        $group = $this->conversations()->start_direct([43, 44])['id'];
+        $room  = $this->room('Lab');
 
-        $this->messages()->send($dm, str_repeat('a', 200));
+        $this->messages()->send($dm, 'secretword alpha');
+        $this->messages()->send($group, 'secretword bravo');
+        $this->messages()->send($room, 'secretword charlie @[Ben Franklin](user:43)');
+        $this->actAs(43, [3]);
+        $top = $this->messages()->send($room, 'secretword delta')['id'];
+        $this->actAs(42, [3]);
+        $this->messages()->send($room, 'secretword echo', $top);
+        $plain = $this->messages()->send($room, 'secretword foxtrot')['id'];
+        $this->messages()->edit($plain, 'secretword golf @[Cleo Patra](user:44)');
 
-        $this->assertSame(str_repeat('a', 120), $this->bells->added[0]['content']);
+        $this->assertGreaterThanOrEqual(6, count($this->bells->added));
+        foreach ($this->bells->added as $bell) {
+            foreach (['secretword', 'alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf'] as $word) {
+                $this->assertStringNotContainsString($word, $bell['title']);
+                $this->assertStringNotContainsString($word, $bell['content']);
+            }
+        }
     }
 
     public function testARoomMessageWithoutAMentionRingsNobody(): void
@@ -101,7 +123,7 @@ final class NotifierTest extends TestCase
 
         $this->assertSame([43], $this->bells->recipients());
         $this->assertSame('Ada Lovelace mentioned you in Lab', $this->bells->added[0]['title']);
-        $this->assertSame('look @Ben Franklin', $this->bells->added[0]['content']);
+        $this->assertSame('Ada Lovelace mentioned you in Lab', $this->bells->added[0]['content']);
     }
 
     public function testAMutedGroupStaysQuietWithoutAMention(): void
@@ -141,6 +163,7 @@ final class NotifierTest extends TestCase
         $this->messages()->send($room, 'late answer', $top);
         $this->assertEqualsCanonicalizing([42, 43, 44], $this->bells->recipients());
         $this->assertSame('Dan Brown replied in a thread', $this->bells->added[0]['title']);
+        $this->assertSame('Dan Brown replied in a thread', $this->bells->added[0]['content']);
 
         $this->bells->added = [];
         $this->actAs(42, [3]);
@@ -159,21 +182,14 @@ final class NotifierTest extends TestCase
         $this->assertSame(['delete:' . $token, 'add:' . $token, 'delete:' . $token, 'add:' . $token], $this->bells->calls);
     }
 
-    public function testQuotesInContentAreLeftAlone(): void
+    public function testANameIsMarkupSafeWithItsQuotesLeftAlone(): void
     {
+        $this->user(46, 'Tom & <Jerry>', 'O\'Neil "TJ"');
+        $this->actAs(46, [3]);
         $dm = $this->conversations()->start_direct([43])['id'];
 
-        $this->messages()->send($dm, 'It\'s "fine" & <ok>');
+        $this->messages()->send($dm, 'hello');
 
-        $this->assertSame('It\'s "fine" &amp; &lt;ok&gt;', $this->bells->added[0]['content']);
-    }
-
-    public function testAMentionInTheBellShowsTheRealName(): void
-    {
-        $room = $this->room('Lab');
-
-        $this->messages()->send($room, 'hi @[Someone Else](user:43)');
-
-        $this->assertSame('hi @Ben Franklin', $this->bells->added[0]['content']);
+        $this->assertSame('New message from Tom &amp; &lt;Jerry&gt; O\'Neil "TJ"', $this->bells->added[0]['content']);
     }
 }

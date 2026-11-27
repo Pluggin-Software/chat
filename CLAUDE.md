@@ -40,7 +40,10 @@ installed on any site.
 - `Attachments.php` — stores sealed files under `uploads/chat/`; serves
   them through `rout_file`.
 - `Reactions.php` — the fixed eight emoji; one row per person per emoji per
-  message.
+  message. `chat_reactions.emoji` is `utf8mb4_bin` on purpose: under the
+  table's `utf8mb4_unicode_ci` MySQL compares seven of the eight as equal
+  (`PackageTest::testReactionEmojiColumnIsBinary`; SQLite compares bytes,
+  so no other test can see it).
 - `GifProvider.php` (interface) + `GiphyProvider.php` — GIPHY's search API
   and media, called from the server only.
 - `Gifs.php` — GIF search in the composer: signed preview/pick tokens, the
@@ -128,6 +131,20 @@ first success resets it and, because the poll always asks from the newest
 id held, catches up. `Messages::changes()` caps what one answer returns
 (`MAX_CHANGES`); the client asks again for the rest.
 
+## Bells
+
+`Notifier` rings the core bell for a DM or group message, an @mention and
+a thread reply. **A bell never carries the message**: core's
+`CoreNotifications` keeps title and content in the clear, and the body is
+sealed, so a bell names only who wrote and where — content is
+"New message from {Name}" (DM), "{Name} wrote in {group}" (group),
+"{Name} mentioned you in {room}" (mention) or "{Name} replied in a
+thread" (thread reply), markup-escaped with quotes left alone
+(`ENT_NOQUOTES`). `NotifierTest::testNoBellCarriesTheMessageBody` holds
+it. A report's bell carries the reporter's own reason, escaped the same
+way. An edit is a post: `Messages::edit()` refuses whatever
+`Access::can_post()` refuses, in `why_not_post()`'s words.
+
 ## Attachments
 
 A file is sealed (`Sealer::seal_bytes()`) and written under
@@ -185,7 +202,8 @@ sign-in/role/existence checks as anyone else's.
 
 ## Exports and the Records Officer
 
-Three kinds: **room** (a room or group's moderators), **personal** (anyone,
+Three kinds: **room** (a room's moderators, rooms only — a group or DM is
+never a room export), **personal** (anyone,
 their own readable conversations), **records** (a Records Officer, any
 conversation including DMs, with a required reason and, ticked by default,
 a bell to each participant).
@@ -194,9 +212,12 @@ A Records Officer is a row in `chat_records_officers`, granted and revoked
 only by a Super User (`Manage`'s officer screen). It is the **one
 exception** to "core admins administer every module": no role implies it,
 so a Super User or Admin who is not an officer is refused a records export
-like anyone else. A revoked grant keeps its history (`revoked_at`,
-`revoked_by`) rather than being deleted; granting the same person again
-starts a new stint.
+like anyone else. Each grant is its own row (a **stint**, keyed by
+`chat_records_officers_id`); a revoke closes the open stint (`revoked_at`,
+`revoked_by`) rather than deleting it, and granting the same person again
+inserts a new stint, so the Past officers screen lists every closed stint
+— a person granted twice shows twice. `is_officer()` asks for an open
+stint.
 
 `chat_export_log` is **append-only**: every export writes its log row
 *before* the file is built (so a failed insert means no file), and nothing
@@ -297,7 +318,13 @@ host (syntax only, not undeclared identifiers).
 
 `module.json`'s `"core": "2.101.0"` is load-bearing: Chat's own page is
 created once on install through `Modules::ensure_page()` (`updates.php`'s
-`chat_1_0_0_1_create_page`), which that core version added.
+`chat_1_0_0_1_create_page`), which that core version added. When it cannot
+make the page (no `ensure_page()`, or no site loaded — a CLI run without
+`--host`) the function **throws**: `run_updates()` records any version
+whose function returned, whatever its log line said, while a throw is
+shown in red and leaves 1.0.0.1 unrecorded. Fix the cause, then run it
+again with Run Updates on the site or
+`bin/estuaries migrate --host=H` (`UpdatesTest`).
 
 ## Unreleased
 

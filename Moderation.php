@@ -244,9 +244,14 @@ final class Moderation
         }
 
         $is_chat_admin = $this->access->is_chat_admin();
-        if (!$is_chat_admin && (!$this->access->can_read($conv) || !$this->access->can_moderate($conv))) {
-            // a room admin who does not run THIS room (or a group admin who
-            // does not run THIS group) is refused here, the same as anyone else
+        if (!$is_chat_admin && !$this->access->can_read($conv)) {
+            // readability first: a conversation I cannot read is not there,
+            // so the refusal never confirms it holds a report
+            return self::refuse(Access::NOT_THERE);
+        }
+        if (!$is_chat_admin && !$this->access->can_moderate($conv)) {
+            // a reader who does not run THIS room (or THIS group) — a room
+            // admin elsewhere included — is refused, the same as anyone else
             return self::refuse("You can't handle reports in this conversation");
         }
 
@@ -666,7 +671,11 @@ final class Moderation
 
         $conversation_id = (int) ($conv['chat_conversations_id'] ?? 0);
         $title           = $this->report_title($conv);
-        $content         = $reason !== '' ? $reason : 'A message was flagged for review.';
+        // the reporter's own words: markup-safe, so a reason holding a tag
+        // reaches the bell inert (quotes left alone, as core's badge escapes them)
+        $content         = $reason !== ''
+            ? htmlspecialchars($reason, ENT_NOQUOTES | ENT_SUBSTITUTE, 'UTF-8')
+            : 'A message was flagged for review.';
         $message_link    = rtrim($this->chat_url, '/') . '/m~/c/' . $conversation_id . '?m=' . $message_id;
         $reports_link    = rtrim($this->chat_url, '/') . '/m~/manage/reports';
 

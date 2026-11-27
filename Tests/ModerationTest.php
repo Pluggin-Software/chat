@@ -748,6 +748,39 @@ final class ModerationTest extends TestCase
         $this->assertFalse($this->messages()->message($mid)['deleted']);
     }
 
+    /** Readability first: a report in a conversation I cannot read is not there. */
+    public function testHandlingAReportInAConversationICannotReadAnswersNotThere(): void
+    {
+        $group = $this->conversations()->start_direct([43, 44])['id']; // 42 runs it
+        $mid = $this->messages()->send($group, 'off topic')['id'];
+        $report_id = $this->reportAs(43, $mid, '')['id'];
+
+        $this->user(45, 'Dan', 'Brown');
+        $this->actAs(45, [3]); // not in the group, not a chat admin
+        $result = $this->moderation()->handle_report($report_id, 'dismiss');
+
+        $this->assertFalse($result['ok']);
+        $this->assertSame(Access::NOT_THERE, $result['message']);
+        $row = $this->db->select('SELECT status FROM chat_reports WHERE chat_reports_id = :id', ['id' => $report_id], true);
+        $this->assertSame('open', $row['status']);
+    }
+
+    public function testAReportReasonHoldingALinkReachesTheBellInert(): void
+    {
+        $this->user(900, 'Chat', 'Admin');
+        $this->grantChatAdmin(900);
+        $room = $this->room();
+        $mid = $this->messages()->send($room, 'off topic')['id'];
+
+        $this->reportAs(43, $mid, 'see <a href="https://evil.example">this</a> & that');
+
+        $this->assertNotSame([], $this->bells->added);
+        foreach ($this->bells->added as $bell) {
+            $this->assertSame('see &lt;a href="https://evil.example"&gt;this&lt;/a&gt; &amp; that', $bell['content']);
+            $this->assertStringNotContainsString('<a', $bell['content']);
+        }
+    }
+
     public function testHandlingAnAlreadyHandledReportIsRefused(): void
     {
         $room = $this->room();
