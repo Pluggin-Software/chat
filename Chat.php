@@ -8,6 +8,7 @@ use DateTimeZone;
 use estuaries\Core;
 use estuaries\CoreNotifications;
 use estuaries\Flood;
+use estuaries\Integrations;
 use estuaries\Modules;
 use estuaries\ModulesInterface;
 use estuaries\Search;
@@ -42,7 +43,7 @@ class Chat extends Modules implements ModulesInterface
         'ajax_mark_read', 'ajax_browse_rooms', 'ajax_rejoin', 'widget',
         'ajax_edit', 'ajax_delete', 'ajax_block', 'ajax_unblock', 'ajax_blocked',
         'ajax_search', 'ajax_members', 'ajax_upload', 'rout_file', 'ajax_react',
-        'ajax_thread',
+        'ajax_thread', 'ajax_gif_search', 'ajax_gif_pick', 'rout_gif_preview',
     ];
 
     /** Poll interval (core_settings chat_poll_seconds), seconds. */
@@ -144,6 +145,33 @@ class Chat extends Modules implements ModulesInterface
         }
         // with headers already gone, the file would go out under someone
         // else's Content-Type and none of its locks: send nothing
+        if (headers_sent()) {
+            exit;
+        }
+        http_response_code($response['status']);
+        foreach ($response['headers'] as $header) {
+            header($header);
+        }
+        echo $response['body'];
+        exit;
+    }
+
+    /**
+     * /chat/m~/gif/preview?u={token}: one search result's preview, fetched
+     * from GIPHY by the server so the browser never contacts GIPHY. Gifs
+     * decides (a signed-in reader, the switch on, a preview token that is
+     * ours, unexpired and GIPHY media, bytes that are a GIF or WebP) and
+     * answers a plain 404 for anything else. Streams and exits like
+     * rout_file. No conversation check: a preview carries no conversation.
+     */
+    public function rout_gif_preview($get = [], $post = [])
+    {
+        $token    = (string) ($get['u'] ?? $_GET['u'] ?? '');
+        $response = $this->gifs()->preview($token);
+
+        while (ob_get_level() > 0) {
+            ob_end_clean();
+        }
         if (headers_sent()) {
             exit;
         }
@@ -541,6 +569,87 @@ class Chat extends Modules implements ModulesInterface
         ]]);
     }
 
+    /**
+     * GIF search (Gifs::search()): results whose previews point at
+     * rout_gif_preview and whose picks are signed tokens, never a GIPHY
+     * address. Refused when GIFs are off; Gifs::SEARCH_FLOOD_LIMIT a user
+     * per window, since each search spends the site's GIPHY quota.
+     */
+    public function ajax_gif_search($get = [], $post = [])
+    {
+        $me = $this->access()->me();
+        if ($me < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+        if (!$this->gifs()->enabled()) {
+            return $this->json_error(Gifs::OFF, 403);
+        }
+
+        $q = trim((string) ($post['q'] ?? ''));
+        if ($q === '') {
+            return $this->json(['ok' => true, 'results' => []]);
+        }
+
+        $flood = $this->flood();
+        if (!$flood->is_allowed(Gifs::SEARCH_FLOOD_EVENT, (string) $me, Gifs::SEARCH_FLOOD_LIMIT, Gifs::SEARCH_FLOOD_WINDOW)) {
+            return $this->json_error(Gifs::TOO_FAST, 429);
+        }
+        $flood->register(Gifs::SEARCH_FLOOD_EVENT, (string) $me, Gifs::SEARCH_FLOOD_WINDOW);
+
+        return $this->json(['ok' => true, 'results' => $this->gifs()->search($q)]);
+    }
+
+    /**
+     * A picked GIF (`conversation_id`, `token` from a search result,
+     * `title`): fetched on the server and stored sealed and unsent, answered
+     * with the same attachment fields as ajax_upload, for the composer to
+     * send as a message with that attachment. Readability decides first,
+     * then posting, then the token (Gifs::pick()).
+     */
+    public function ajax_gif_pick($get = [], $post = [])
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+        if (!$this->gifs()->enabled()) {
+            return $this->json_error(Gifs::OFF, 403);
+        }
+
+        $result = $this->gifs()->pick(
+            (int) ($post['conversation_id'] ?? 0),
+            (string) ($post['token'] ?? ''),
+            mb_substr((string) ($post['title'] ?? ''), 0, 200)
+        );
+        if (!$result['ok']) {
+            return $this->json_error($result['message'], $result['message'] === Access::NOT_THERE ? 403 : 400);
+        }
+
+        return $this->json(['ok' => true, 'attachment' => [
+            'id'       => (int) $result['id'],
+            'name'     => (string) $result['name'],
+            'mime'     => (string) $result['mime'],
+            'size'     => (int) $result['size'],
+            'is_image' => in_array($result['mime'], Attachments::IMAGE_MIMES, true),
+        ]]);
+    }
+
+    /**
+     * The Integrations screen's connection test for 'giphy' (config.php):
+     * no key saved, GIPHY answered, or GIPHY refused it. The transport is
+     * the test seam; Integrations::probe() calls this with two arguments.
+     *
+     * @return array{0:bool|null, 1:string}
+     */
+    public static function probe_giphy(Core $core, array $entry, ?\Closure $transport = null): array
+    {
+        $key = Integrations::secret($core, 'giphy', 'api_key');
+        if ($key === null || trim($key) === '') {
+            return [null, 'No key saved yet.'];
+        }
+
+        return (new GiphyProvider(trim($key), $transport))->probe();
+    }
+
     /** A DM with one person, or a new group with two to eight. */
     public function ajax_start($get = [], $post = [])
     {
@@ -823,7 +932,7 @@ class Chat extends Modules implements ModulesInterface
             'open_id'          => $open_id,
             'can_create_rooms' => $a->may_create_rooms(),
             'is_admin'         => $a->is_chat_admin(),
-            'gifs_on'          => Settings::get($this->core, 'chat_gifs') === '1',
+            'gifs_on'          => $this->gifs()->enabled(),
             'max_upload_mb'    => $this->max_upload_mb(),
             'links'            => [
                 'index'        => $index,
@@ -1116,6 +1225,19 @@ class Chat extends Modules implements ModulesInterface
     private function ini(): ?callable
     {
         return $this->parts['ini'] ?? null;
+    }
+
+    /** GIF search; a test hands in a fake provider ('gif_provider') and clock ('gif_clock'). */
+    private function gifs(): Gifs
+    {
+        return $this->part('gifs', fn() => new Gifs(
+            $this->core,
+            $this->access(),
+            $this->attachments(),
+            $this->parts['gif_provider'] ?? null,
+            (string) ($this->links['gif_preview'] ?? rtrim((string) ($this->links['index'] ?? '/chat'), '/') . '/m~/gif/preview'),
+            $this->parts['gif_clock'] ?? null
+        ));
     }
 
     private function notifier(): Notifier

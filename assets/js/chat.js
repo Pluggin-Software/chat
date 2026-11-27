@@ -2078,6 +2078,235 @@
             return uploads.some(function (u) { return !u.aid; });
         }
 
+        /* ---- GIFs (only when the server says they're on) ---- */
+
+        // The browser never contacts GIPHY: results come from ajax_gif_search
+        // with previews served through Chat (rout_gif_preview), and a pick
+        // is fetched and stored by the server (ajax_gif_pick), then sent
+        // like any message with one attachment.
+        var gif = {btn: null, pop: null, q: null, grid: null, note: null, seq: 0, timer: null, last: ''};
+
+        if (boot.gifs_on) {
+            gif.btn = document.createElement('button');
+            gif.btn.type = 'button';
+            gif.btn.className = 'chat-icon-btn chat-gif-btn';
+            gif.btn.title = 'Add a GIF';
+            gif.btn.setAttribute('aria-label', 'Add a GIF');
+            gif.btn.setAttribute('aria-haspopup', 'dialog');
+            gif.btn.setAttribute('aria-expanded', 'false');
+            gif.btn.textContent = 'GIF';
+            opts.attach.after(gif.btn);
+            opts.compose.classList.add('chat-compose--gifs');
+
+            gif.pop = document.createElement('div');
+            gif.pop.className = 'chat-gif-pop';
+            gif.pop.setAttribute('role', 'dialog');
+            gif.pop.setAttribute('aria-label', 'Search GIFs');
+            gif.pop.hidden = true;
+
+            gif.q = document.createElement('input');
+            gif.q.type = 'search';
+            gif.q.className = 'chat-gif-q';
+            gif.q.placeholder = 'Search GIFs';
+            gif.q.setAttribute('aria-label', 'Search GIFs');
+            gif.q.autocomplete = 'off';
+            gif.q.maxLength = 50;
+            gif.pop.appendChild(gif.q);
+
+            gif.grid = document.createElement('ul');
+            gif.grid.className = 'chat-gif-grid';
+            gif.grid.setAttribute('aria-label', 'GIFs');
+            gif.pop.appendChild(gif.grid);
+
+            gif.note = document.createElement('p');
+            gif.note.className = 'chat-gif-note';
+            gif.note.setAttribute('role', 'status');
+            gif.note.textContent = 'Type to search.';
+            gif.pop.appendChild(gif.note);
+
+            var credit = document.createElement('p');
+            credit.className = 'chat-gif-credit';
+            credit.textContent = 'Powered by GIPHY';
+            gif.pop.appendChild(credit);
+
+            opts.compose.appendChild(gif.pop);
+
+            gif.btn.addEventListener('click', function (e) {
+                e.stopPropagation();
+                if (gif.pop.hidden) {
+                    openGif();
+                } else {
+                    closeGif();
+                }
+            });
+
+            gif.q.addEventListener('input', function () {
+                clearTimeout(gif.timer);
+                gif.timer = setTimeout(searchGifs, 300);
+            });
+
+            gif.pop.addEventListener('keydown', function (e) {
+                if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    closeGif();
+                    gif.btn.focus();
+                } else if (e.key === 'Enter' && e.target === gif.q) {
+                    // never the form's submit (that would send the message)
+                    e.preventDefault();
+                    clearTimeout(gif.timer);
+                    searchGifs();
+                }
+            });
+
+            gif.grid.addEventListener('click', function (e) {
+                var b = e.target.closest('[data-gif-token]');
+                if (b) {
+                    pickGif(b.getAttribute('data-gif-token'), b.getAttribute('data-gif-title') || '');
+                }
+            });
+
+            document.addEventListener('click', function (e) {
+                if (!gif.pop.hidden && !gif.pop.contains(e.target) && e.target !== gif.btn) {
+                    closeGif();
+                }
+            });
+        }
+
+        function openGif() {
+            if (!gif.pop || !opts.active() || gif.btn.disabled) {
+                return;
+            }
+            closeMentionList();
+            gif.pop.hidden = false;
+            gif.btn.setAttribute('aria-expanded', 'true');
+            gif.q.focus();
+        }
+
+        function closeGif() {
+            if (!gif.pop) {
+                return;
+            }
+            clearTimeout(gif.timer);
+            gif.seq++;
+            gif.pop.hidden = true;
+            gif.btn.setAttribute('aria-expanded', 'false');
+        }
+
+        function searchGifs() {
+            var q = gif.q.value.trim();
+            if (q === gif.last && gif.grid.children.length) {
+                return;
+            }
+            var ticket = ++gif.seq;
+            if (q === '') {
+                gif.last = '';
+                gif.grid.replaceChildren();
+                gif.note.textContent = 'Type to search.';
+                return;
+            }
+            gif.note.textContent = 'Searching…';
+            call('ajax_gif_search', {q: q})
+                .done(function (r) {
+                    if (ticket !== gif.seq) {
+                        return;
+                    }
+                    gif.last = q;
+                    renderGifs(r.results || []);
+                })
+                .fail(function (xhr) {
+                    if (ticket !== gif.seq) {
+                        return;
+                    }
+                    if (xhr.status === 401) {
+                        signedOut();
+                        return;
+                    }
+                    gif.note.textContent = refusal(xhr, "GIFs couldn't be searched — try again.");
+                });
+        }
+
+        function renderGifs(results) {
+            var items = document.createDocumentFragment();
+            results.forEach(function (g) {
+                var li = document.createElement('li');
+                var b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'chat-gif-item';
+                b.setAttribute('data-gif-token', g.token);
+                b.setAttribute('data-gif-title', g.title || '');
+                b.title = g.title || 'GIF';
+                var img = document.createElement('img');
+                img.src = g.preview;
+                img.alt = g.title || 'GIF';
+                img.loading = 'lazy';
+                if (g.width > 0 && g.height > 0) {
+                    img.width = g.width;
+                    img.height = g.height;
+                }
+                b.appendChild(img);
+                li.appendChild(b);
+                items.appendChild(li);
+            });
+            gif.grid.replaceChildren(items);
+            gif.note.textContent = results.length ? '' : 'No GIFs found.';
+        }
+
+        /** Stored on the server, then sent at once as a message of its own. */
+        function pickGif(token, title) {
+            var cid = state.open;
+            var parentId = opts.parentId();
+            if (!cid || !opts.active() || gif.btn.disabled) {
+                return;
+            }
+            closeGif();
+            note.textContent = '';
+            var pending = pendingNode('');
+            opts.list.appendChild(pending);
+            opts.regroup();
+            opts.scrollToEnd();
+
+            function failed(xhr, fallback) {
+                pending.remove();
+                if (xhr && xhr.status === 401) {
+                    signedOut();
+                    return;
+                }
+                if (cid === state.open && opts.parentId() === parentId) {
+                    note.textContent = refusal(xhr, fallback);
+                }
+            }
+
+            call('ajax_gif_pick', {conversation_id: cid, token: token, title: title})
+                .done(function (r) {
+                    if (!pending.isConnected) {
+                        return;
+                    }
+                    if (!r || !r.attachment) {
+                        failed(null, "That GIF couldn't be sent — try again.");
+                        return;
+                    }
+                    call('ajax_send', {conversation_id: cid, body: '', parent_id: parentId, attachment_ids: [r.attachment.id]})
+                        .done(function (s) {
+                            if (!pending.isConnected) {
+                                return;
+                            }
+                            if (s.message && !opts.findNode(s.message.id)) {
+                                pending.replaceWith(messageNode(s.message, nodeOpts));
+                            } else {
+                                pending.remove();
+                            }
+                            opts.regroup();
+                        })
+                        .fail(function (xhr) {
+                            failed(xhr, "That GIF couldn't be sent — try again.");
+                        });
+                })
+                .fail(function (xhr) {
+                    failed(xhr, "That GIF couldn't be sent — try again.");
+                });
+        }
+
         /* ---- send ---- */
 
         function send() {
@@ -2218,11 +2447,20 @@
             isEditing: isEditing,
             cancelEdit: cancelEdit,
             closeMentionList: closeMentionList,
-            clearUploads: clearUploads,
+            clearUploads: function () {
+                clearUploads();
+                closeGif();
+            },
             applyPostability: function (c) {
                 body.disabled = !c.can_post;
                 sendBtn.disabled = !c.can_post;
                 opts.attach.disabled = !c.can_post;
+                if (gif.btn) {
+                    gif.btn.disabled = !c.can_post;
+                    if (!c.can_post) {
+                        closeGif();
+                    }
+                }
                 body.placeholder = c.can_post ? opts.placeholder : '';
                 if (!editing) {
                     note.textContent = c.can_post ? '' : (c.post_note || '');

@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace estuaries_modules\Chat\Tests\Support;
 
 use estuaries\Core;
+use estuaries\Integrations;
 use estuaries\Secrets;
 use estuaries_modules\Chat\Chat;
 use ReflectionClass;
@@ -34,6 +35,9 @@ trait ChatHarness
     protected function setUpChat(int $me = 42, array $roles = [3]): void
     {
         Secrets::reset();
+        // Integrations::secret() caches the declarations it read from this
+        // test's scratch app_root (none); never let that outlive the test
+        Integrations::reset();
 
         // Guest::is_active() starts a PHP session the first time anything in
         // the process asks it (every handler does, through Access::me()), and
@@ -93,6 +97,7 @@ trait ChatHarness
         $this->saved_session = null;
 
         Secrets::reset();
+        Integrations::reset();
 
         if (isset($this->scratch) && is_dir($this->scratch)) {
             self::removeScratch($this->scratch);

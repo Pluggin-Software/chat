@@ -947,6 +947,120 @@
     display: none;
 }
 
+/* ---------- GIFs (the button and popover exist only when gifs_on) ---------- */
+
+.chat-compose.chat-compose--gifs,
+.chat-thread-compose.chat-compose--gifs {
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+}
+
+.chat-gif-btn {
+    align-self: end;
+    width: 42px;
+    height: 42px;
+    border-radius: 8px;
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+}
+
+.chat-gif-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+.chat-gif-btn[aria-expanded="true"] {
+    background: var(--chat-tint);
+    color: var(--chat-ink);
+}
+
+.chat-gif-pop {
+    position: absolute;
+    left: 16px;
+    bottom: 100%;
+    z-index: 7;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: min(360px, calc(100% - 32px));
+    margin: 0 0 6px;
+    padding: 10px;
+    border: 1px solid var(--chat-line);
+    border-radius: 8px;
+    background: var(--chat-card);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12);
+}
+
+.chat-gif-pop[hidden] {
+    display: none;
+}
+
+.chat-gif-q {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 8px 10px;
+    border: 1px solid var(--chat-line);
+    border-radius: 6px;
+    background: var(--chat-card);
+    color: var(--chat-ink);
+    font: inherit;
+}
+
+.chat-gif-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    max-height: 280px;
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    list-style: none;
+}
+
+.chat-gif-grid:empty {
+    display: none;
+}
+
+.chat-gif-item {
+    display: block;
+    width: 100%;
+    padding: 0;
+    border: 2px solid transparent;
+    border-radius: 6px;
+    background: var(--chat-ground);
+    cursor: pointer;
+    overflow: hidden;
+}
+
+.chat-gif-item:hover,
+.chat-gif-item:focus-visible {
+    border-color: var(--chat-primary);
+}
+
+.chat-gif-item img {
+    display: block;
+    width: 100%;
+    height: 90px;
+    object-fit: cover;
+}
+
+.chat-gif-note {
+    margin: 0;
+    color: var(--chat-muted);
+    font-size: 0.9em;
+}
+
+.chat-gif-note:empty {
+    display: none;
+}
+
+.chat-gif-credit {
+    margin: 0;
+    color: var(--chat-muted);
+    font-size: 0.75em;
+    text-align: right;
+}
+
 /* ---------- thread ---------- */
 
 .chat-msg-replies {

@@ -29,6 +29,19 @@ $config = [
     'widget'              => ['title' => 'Chat', 'method' => 'widget'],
     'cron'                => ['chat_retention' => ['label' => 'Chat: delete messages past the retention setting',
                               'class' => 'Chat', 'method' => 'cron_retention', 'every' => 'daily 03:15']],
-    'integrations'        => [],   // 'giphy' added in Task 13
+    // GIF search in the composer (Gifs), on only when chat_gifs is '1' and
+    // this key is saved. 'Chat' resolves to estuaries_modules\Chat\Chat
+    // (Integrations::provider_class()); probe_giphy is static.
+    'integrations'        => [
+        'giphy' => [
+            'label'        => 'GIPHY (GIF search in Chat)',
+            'kind'         => 'none',
+            'secrets'      => ['api_key' => ['label' => 'API key', 'required' => true]],
+            'provider'     => 'Chat',
+            'probe'        => 'probe_giphy',
+            'probe_static' => true,
+            'roles'        => [1, 2],
+        ],
+    ],
     'requires'            => [],
 ];

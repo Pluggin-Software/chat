@@ -72,7 +72,8 @@ final class PageRenderTest extends TestCase
         $boot = self::boot($this->chat->rout_index([], []));
 
         $this->assertSame(2000, $boot['poll_ms']);
-        $this->assertTrue($boot['gifs_on']);
+        // chat_gifs alone is not enough: no GIPHY key is saved (GifsTest turns it on)
+        $this->assertFalse($boot['gifs_on']);
         $this->assertTrue($boot['is_admin']);
         $this->assertTrue($boot['can_create_rooms']);
     }

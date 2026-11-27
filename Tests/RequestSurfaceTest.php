@@ -55,7 +55,7 @@ final class RequestSurfaceTest extends TestCase
             $name = $method->getName();
             // 'widget' names no convention prefix (it's the Dashboard's batch
             // call, named by config.php's own widget.method, same as Today).
-            if (preg_match('/^(ajax_|submit_|save_)/', $name) === 1 || in_array($name, ['rout_file', 'widget'], true)) {
+            if (preg_match('/^(ajax_|submit_|save_)/', $name) === 1 || in_array($name, ['rout_file', 'rout_gif_preview', 'widget'], true)) {
                 $handlers[] = $name;
             }
         }
@@ -90,8 +90,8 @@ final class RequestSurfaceTest extends TestCase
         $named = array_values(array_unique($m[1]));
         sort($named);
         // 'widget' is the Dashboard's own batch call; chat.js never posts it.
-        // 'rout_file' is a page address (an <img src>, a download link), never posted.
-        $declared = array_values(array_diff(Chat::REQUEST_METHODS, ['widget', 'rout_file']));
+        // 'rout_file' and 'rout_gif_preview' are page addresses (an <img src>, a download link), never posted.
+        $declared = array_values(array_diff(Chat::REQUEST_METHODS, ['widget', 'rout_file', 'rout_gif_preview']));
         sort($declared);
 
         $this->assertSame($declared, $named);
@@ -106,13 +106,14 @@ final class RequestSurfaceTest extends TestCase
      * never the ajax_* refusal shape this sweep asserts — WidgetTest covers
      * its own refusal. 'rout_file' too: it streams a file (or a plain 404)
      * and exits, and AttachmentsTest covers its refusal of a signed-out
-     * caller and a Guest (Attachments::response()).
+     * caller and a Guest (Attachments::response()), and 'rout_gif_preview'
+     * likewise (GifsTest, Gifs::preview()).
      *
      * @return array<string, array{string}>
      */
     public static function handlers(): array
     {
-        $methods = array_values(array_diff(Chat::REQUEST_METHODS, ['widget', 'rout_file']));
+        $methods = array_values(array_diff(Chat::REQUEST_METHODS, ['widget', 'rout_file', 'rout_gif_preview']));
 
         return array_combine($methods, array_map(static fn(string $m): array => [$m], $methods));
     }

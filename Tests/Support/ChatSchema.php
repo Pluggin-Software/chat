@@ -246,6 +246,18 @@ final class ChatSchema
                 date_updated TEXT NOT NULL DEFAULT \'\'
             )',
 
+            // Mirrors core's core_integration_secrets.sql: where
+            // Integrations::secret() finds the GIPHY key (GifsTest).
+            'CREATE TABLE core_integration_secrets (
+                core_integration_secrets_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                integration_key TEXT NOT NULL,
+                secret_name TEXT NOT NULL,
+                secret_value TEXT NOT NULL,
+                updated_by INTEGER NULL,
+                date_updated TEXT NULL,
+                date_created TEXT NOT NULL DEFAULT \'\'
+            )',
+
             // Mirrors web/core/assets/install/core_flood.sql, for a test that
             // drives estuaries\Flood over the real DB rather than MemoryFlood.
             'CREATE TABLE core_flood (
