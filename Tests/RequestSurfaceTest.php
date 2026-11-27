@@ -90,7 +90,8 @@ final class RequestSurfaceTest extends TestCase
         $named = array_values(array_unique($m[1]));
         sort($named);
         // 'widget' is the Dashboard's own batch call; chat.js never posts it.
-        $declared = array_values(array_diff(Chat::REQUEST_METHODS, ['widget']));
+        // 'rout_file' is a page address (an <img src>, a download link), never posted.
+        $declared = array_values(array_diff(Chat::REQUEST_METHODS, ['widget', 'rout_file']));
         sort($declared);
 
         $this->assertSame($declared, $named);
@@ -103,13 +104,15 @@ final class RequestSurfaceTest extends TestCase
      * Every JSON handler. 'widget' is left out: it answers a signed-out or
      * Guest caller with '' and no status change (Today's own convention),
      * never the ajax_* refusal shape this sweep asserts — WidgetTest covers
-     * its own refusal.
+     * its own refusal. 'rout_file' too: it streams a file (or a plain 404)
+     * and exits, and AttachmentsTest covers its refusal of a signed-out
+     * caller and a Guest (Attachments::response()).
      *
      * @return array<string, array{string}>
      */
     public static function handlers(): array
     {
-        $methods = array_values(array_diff(Chat::REQUEST_METHODS, ['widget']));
+        $methods = array_values(array_diff(Chat::REQUEST_METHODS, ['widget', 'rout_file']));
 
         return array_combine($methods, array_map(static fn(string $m): array => [$m], $methods));
     }

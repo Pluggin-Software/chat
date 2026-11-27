@@ -41,7 +41,7 @@ class Chat extends Modules implements ModulesInterface
         'ajax_people', 'ajax_start', 'ajax_leave', 'ajax_mute_conversation',
         'ajax_mark_read', 'ajax_browse_rooms', 'ajax_rejoin', 'widget',
         'ajax_edit', 'ajax_delete', 'ajax_block', 'ajax_unblock', 'ajax_blocked',
-        'ajax_search', 'ajax_members',
+        'ajax_search', 'ajax_members', 'ajax_upload', 'rout_file',
     ];
 
     /** Poll interval (core_settings chat_poll_seconds), seconds. */
@@ -125,6 +125,30 @@ class Chat extends Modules implements ModulesInterface
     public function rout_c($get = [], $post = [])
     {
         return $this->page(max(0, (int) ($get['id'] ?? 0)));
+    }
+
+    /**
+     * /chat/m~/file/{id}: one attachment, opened, for a reader of its
+     * conversation (Attachments::response() decides, and answers the same
+     * plain 404 for a file I may not have as for one that is not there).
+     * Streams and exits: nothing of the page is drawn around it. Listed in
+     * REQUEST_METHODS like every handler; a POST reaches the same check.
+     */
+    public function rout_file($get = [], $post = [])
+    {
+        $response = $this->attachments()->response(max(0, (int) ($get['id'] ?? 0)));
+
+        while (ob_get_level() > 0) {
+            ob_end_clean();
+        }
+        if (!headers_sent()) {
+            http_response_code($response['status']);
+            foreach ($response['headers'] as $header) {
+                header($header);
+            }
+        }
+        echo $response['body'];
+        exit;
     }
 
     /* ------------------------------------------------------------- reads */
@@ -407,6 +431,41 @@ class Chat extends Modules implements ModulesInterface
         return $this->json(['ok' => true, 'message' => $this->messages()->message((int) $result['id'])]);
     }
 
+    /**
+     * One file for the composer, posted as multipart form data (`file`,
+     * `conversation_id`). It is stored sealed and unsent (message_id 0)
+     * until ajax_send names it in attachment_ids.
+     */
+    public function ajax_upload($get = [], $post = [])
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        $id = (int) ($post['conversation_id'] ?? 0);
+        if ($this->readable($id) === null) {
+            return $this->json_error(Access::NOT_THERE, 403);
+        }
+
+        $file = $_FILES['file'] ?? null;
+        if (!is_array($file)) {
+            return $this->json_error(Attachments::NO_FILE);
+        }
+
+        $result = $this->attachments()->upload($id, $file);
+        if (!$result['ok']) {
+            return $this->json_error($result['message'], $result['message'] === Access::NOT_THERE ? 403 : 400);
+        }
+
+        return $this->json(['ok' => true, 'attachment' => [
+            'id'       => (int) $result['id'],
+            'name'     => (string) $result['name'],
+            'mime'     => (string) $result['mime'],
+            'size'     => (int) $result['size'],
+            'is_image' => in_array($result['mime'], Attachments::IMAGE_MIMES, true),
+        ]]);
+    }
+
     /** A DM with one person, or a new group with two to eight. */
     public function ajax_start($get = [], $post = [])
     {
@@ -674,6 +733,7 @@ class Chat extends Modules implements ModulesInterface
             'links'            => [
                 'index'        => $index,
                 'conversation' => (string) ($this->links['c'] ?? rtrim($index, '/') . '/m~/c'),
+                'file'         => (string) ($this->links['file'] ?? rtrim($index, '/') . '/m~/file'),
                 'post'         => '/',
             ],
         ];
@@ -741,10 +801,7 @@ class Chat extends Modules implements ModulesInterface
 
     private function max_upload_mb(): int
     {
-        $set = Settings::get($this->core, 'chat_max_upload_mb');
-        $mb  = ($set === null || trim($set) === '') ? self::UPLOAD_DEFAULT_MB : (int) $set;
-
-        return $mb > 0 ? $mb : self::UPLOAD_DEFAULT_MB;
+        return $this->attachments()->max_mb();
     }
 
     /**
@@ -942,12 +999,17 @@ class Chat extends Modules implements ModulesInterface
 
     private function messages(): Messages
     {
-        return $this->part('messages', fn() => new Messages($this->core, $this->access(), $this->sealer(), $this->flood(), $this->notifier()));
+        return $this->part('messages', fn() => new Messages($this->core, $this->access(), $this->sealer(), $this->flood(), $this->notifier(), $this->attachments()));
     }
 
     private function presenter(): Presenter
     {
-        return $this->part('presenter', fn() => new Presenter($this->core, $this->sealer(), $this->access()));
+        return $this->part('presenter', fn() => new Presenter($this->core, $this->sealer(), $this->access(), $this->attachments()));
+    }
+
+    private function attachments(): Attachments
+    {
+        return $this->part('attachments', fn() => new Attachments($this->core, $this->access(), $this->sealer()));
     }
 
     private function notifier(): Notifier

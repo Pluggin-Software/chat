@@ -55,7 +55,7 @@ final class PageRenderTest extends TestCase
         $this->assertFalse($boot['is_admin']);
         $this->assertFalse($boot['gifs_on']);
         $this->assertSame(10, $boot['max_upload_mb']);
-        $this->assertSame(['index' => '/chat', 'conversation' => '/chat/m~/c', 'post' => '/'], $boot['links']);
+        $this->assertSame(['index' => '/chat', 'conversation' => '/chat/m~/c', 'file' => '/chat/m~/file', 'post' => '/'], $boot['links']);
     }
 
     public function testThePollIntervalIsClampedAndAChatAdminSeesTheirTools(): void

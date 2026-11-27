@@ -30,15 +30,17 @@ final class Messages
     private Flood $flood;
     private ?Notifier $notifier;
     private Presenter $presenter;
+    private Attachments $attachments;
 
-    public function __construct(Core $core, Access $access, Sealer $sealer, ?Flood $flood = null, ?Notifier $notifier = null)
+    public function __construct(Core $core, Access $access, Sealer $sealer, ?Flood $flood = null, ?Notifier $notifier = null, ?Attachments $attachments = null)
     {
-        $this->core      = $core;
-        $this->access    = $access;
-        $this->sealer    = $sealer;
-        $this->flood     = $flood ?? new Flood($core->db);
-        $this->notifier  = $notifier;
-        $this->presenter = new Presenter($core, $sealer, $access);
+        $this->core        = $core;
+        $this->access      = $access;
+        $this->sealer      = $sealer;
+        $this->flood       = $flood ?? new Flood($core->db);
+        $this->notifier    = $notifier;
+        $this->attachments = $attachments ?? new Attachments($core, $access, $sealer);
+        $this->presenter   = new Presenter($core, $sealer, $access, $this->attachments);
     }
 
     /** @return array{ok:bool, message?:string, id?:int} */
@@ -400,8 +402,10 @@ final class Messages
     /**
      * The author, or someone who moderates the conversation, removes a
      * message: the body is cleared, its tokens, mentions and reactions go,
-     * and (until Task 10 gives attachments their own removal through
-     * Attachments::delete_for_message()) its uploaded files' rows go too. A
+     * and once that is committed its files go from disk and from the table
+     * (Attachments::delete_for_message(); a file cannot be put back by a
+     * roll-back, so it goes last, and one left behind by a failure there
+     * is never served: Attachments::fetch() refuses a deleted message's). A
      * deleted thread reply gives its parent's reply_count back and bumps the
      * parent's changed_at, so the open thread picks up the new count on its
      * next poll.
@@ -447,9 +451,6 @@ final class Messages
         $ok = $ok && $db->delete('DELETE FROM chat_tokens WHERE message_id = :m', ['m' => $id]);
         $ok = $ok && $db->delete('DELETE FROM chat_mentions WHERE message_id = :m', ['m' => $id]);
         $ok = $ok && $db->delete('DELETE FROM chat_reactions WHERE message_id = :m', ['m' => $id]);
-        // Task 10: Attachments::delete_for_message() also removes the files
-        // themselves; until then this is the whole cleanup.
-        $ok = $ok && $db->delete('DELETE FROM chat_attachments WHERE message_id = :m', ['m' => $id]);
 
         $parent_id = (int) $row['parent_id'];
         if ($parent_id > 0) {
@@ -468,6 +469,8 @@ final class Messages
         }
 
         $db->commit();
+
+        $this->attachments->delete_for_message($id);
 
         return ['ok' => true, 'id' => $id];
     }

@@ -53,8 +53,16 @@
         polling: false,
         stopped: false,
         pendingSeq: 0,
-        editing: 0        // the message id being edited, 0 for none
+        editing: 0,       // the message id being edited, 0 for none
+        uploadSeq: 0
     };
+
+    // Files chosen in the composer for the open conversation: each uploads
+    // at once (ajax_upload, stored sealed and unsent) and waits here as a
+    // chip until Send names its id. {key, aid (0 while uploading), name,
+    // size, chip}. Removing a chip only forgets it; the server's Retention
+    // sweep deletes files that were never sent.
+    var uploads = [];
 
     // the last message object drawn for each id, so Edit can put the real
     // body (already opened and mention-rendered) back in the composer
@@ -121,22 +129,38 @@
         searchResults: root.querySelector('[data-search-results]'),
         searchItems: root.querySelector('[data-list="search"]'),
         searchEmpty: root.querySelector('[data-empty="search"]'),
-        mentionList: root.querySelector('#chat-mention-list')
+        mentionList: root.querySelector('#chat-mention-list'),
+        attach: root.querySelector('.chat-attach'),
+        fileInput: root.querySelector('.chat-file-input'),
+        uploads: root.querySelector('.chat-uploads')
     };
+
+    var MAX_UPLOAD_BYTES = (parseInt(boot.max_upload_mb, 10) || 10) * 1024 * 1024;
 
     /* ------------------------------------------------------------ requests */
 
     function call(method, data) {
-        return $.ajax({
+        var options = {
             url: (boot.links && boot.links.post) || '/',
             type: 'POST',
             dataType: 'json',
             cache: false,
             // Chat answers a 401 itself (signedOut()); core's global
             // ajaxError handler would send the page to / first
-            global: false,
-            data: $.extend({action: 'ajax', useclass: 'Chat', usemethod: method}, data || {})
-        });
+            global: false
+        };
+        // a file goes as multipart form data (csrf.js still adds the token header)
+        if (!(window.FormData && data instanceof window.FormData)) {
+            options.data = $.extend({action: 'ajax', useclass: 'Chat', usemethod: method}, data || {});
+        } else {
+            data.append('action', 'ajax');
+            data.append('useclass', 'Chat');
+            data.append('usemethod', method);
+            options.data = data;
+            options.processData = false;
+            options.contentType = false;
+        }
+        return $.ajax(options);
     }
 
     /** The refusal text the server sent, or a fallback. */
@@ -458,6 +482,7 @@
         state.conv = null;
         cancelEdit();
         closeMentionList();
+        clearUploads();
 
         var known = listEntry(cid);
         el.title.textContent = known ? known.name : el.title.textContent;
@@ -529,6 +554,7 @@
         state.since = '';
         cancelEdit();
         closeMentionList();
+        clearUploads();
         root.classList.remove('chat--open');
         el.title.textContent = '';
         el.topic.textContent = '';
@@ -554,6 +580,7 @@
         setMuteLabel();
         el.body.disabled = !c.can_post;
         el.send.disabled = !c.can_post;
+        el.attach.disabled = !c.can_post;
         el.body.placeholder = c.can_post ? 'Write a message' : '';
         el.note.textContent = c.can_post ? '' : (c.post_note || '');
     }
@@ -715,6 +742,10 @@
             }
         }
         li.appendChild(body);
+
+        if (!m.deleted && m.attachments && m.attachments.length) {
+            li.appendChild(filesNode(m.attachments));
+        }
 
         if (m.reply_count > 0) {
             var replies = document.createElement('div');
@@ -993,6 +1024,180 @@
                 setStatus(refusal(xhr, "That person couldn't be unblocked"));
                 setTimeout(function () { setStatus(''); }, 4000);
             });
+    }
+
+    /** A message's files: pictures drawn inline, anything else a download link. */
+    function filesNode(files) {
+        var ul = document.createElement('ul');
+        ul.className = 'chat-msg-files';
+        files.forEach(function (f) {
+            var li = document.createElement('li');
+            var a = document.createElement('a');
+            a.href = fileUrl(f.id);
+            if (f.is_image) {
+                li.className = 'chat-msg-image';
+                a.target = '_blank';
+                a.rel = 'noopener';
+                var img = document.createElement('img');
+                img.src = fileUrl(f.id);
+                img.loading = 'lazy';
+                img.alt = f.name || 'Picture';
+                a.appendChild(img);
+            } else {
+                a.className = 'chat-msg-file';
+                a.setAttribute('download', f.name || '');
+                var icon = document.createElement('i');
+                icon.className = 'fa-solid fa-paperclip';
+                icon.setAttribute('aria-hidden', 'true');
+                a.appendChild(icon);
+                var name = document.createElement('span');
+                name.textContent = f.name || 'File';
+                a.appendChild(name);
+                var size = document.createElement('span');
+                size.className = 'chat-msg-file-size';
+                size.textContent = sizeLabel(f.size);
+                a.appendChild(size);
+            }
+            li.appendChild(a);
+            ul.appendChild(li);
+        });
+        return ul;
+    }
+
+    function fileUrl(id) {
+        var base = (boot.links && boot.links.file) || (String(boot.links.index).replace(/\/$/, '') + '/m~/file');
+        return base.replace(/\/$/, '') + '/' + encodeURIComponent(String(id));
+    }
+
+    function sizeLabel(bytes) {
+        var n = Number(bytes) || 0;
+        if (n < 1024) {
+            return n + ' B';
+        }
+        if (n < 1024 * 1024) {
+            return Math.round(n / 1024) + ' KB';
+        }
+        return (Math.round(n / 1024 / 1024 * 10) / 10) + ' MB';
+    }
+
+    /* --------------------------------------------------------- uploads */
+
+    el.attach.addEventListener('click', function () {
+        if (!state.open || el.attach.disabled) {
+            return;
+        }
+        el.fileInput.click();
+    });
+
+    el.fileInput.addEventListener('change', function () {
+        var files = Array.prototype.slice.call(el.fileInput.files || []);
+        el.fileInput.value = '';
+        files.forEach(uploadFile);
+    });
+
+    function uploadFile(file) {
+        var cid = state.open;
+        if (!cid) {
+            return;
+        }
+        // over PHP's own limit the post arrives empty, so say it here first,
+        // in the server's own words (Attachments::too_big())
+        if (file.size > MAX_UPLOAD_BYTES) {
+            el.note.textContent = 'That file is over ' + (parseInt(boot.max_upload_mb, 10) || 10) + ' MB.';
+            return;
+        }
+        el.note.textContent = '';
+
+        var entry = {key: ++state.uploadSeq, aid: 0, name: file.name, size: file.size, chip: null};
+        entry.chip = uploadChip(entry);
+        uploads.push(entry);
+        el.uploads.appendChild(entry.chip);
+        showUploads();
+
+        var form = new window.FormData();
+        form.append('conversation_id', String(cid));
+        form.append('file', file, file.name);
+
+        call('ajax_upload', form)
+            .done(function (r) {
+                if (cid !== state.open || uploads.indexOf(entry) === -1) {
+                    return;
+                }
+                if (!r || !r.attachment) {
+                    dropUpload(entry);
+                    el.note.textContent = "The file didn't arrive — try again.";
+                    return;
+                }
+                entry.aid = r.attachment.id;
+                entry.name = r.attachment.name;
+                entry.size = r.attachment.size;
+                var fresh = uploadChip(entry);
+                entry.chip.replaceWith(fresh);
+                entry.chip = fresh;
+            })
+            .fail(function (xhr) {
+                if (cid !== state.open || uploads.indexOf(entry) === -1) {
+                    return;
+                }
+                dropUpload(entry);
+                if (xhr.status === 401) {
+                    signedOut();
+                    return;
+                }
+                el.note.textContent = refusal(xhr, "The file didn't arrive — try again.");
+            });
+    }
+
+    /** A chip: the name, the size (or "uploading…"), and × to take it off. */
+    function uploadChip(entry) {
+        var li = document.createElement('li');
+        li.className = 'chat-upload' + (entry.aid ? '' : ' chat-upload--busy');
+        var name = document.createElement('span');
+        name.className = 'chat-upload-name';
+        name.textContent = entry.name;
+        name.title = entry.name;
+        li.appendChild(name);
+        var size = document.createElement('span');
+        size.className = 'chat-upload-size';
+        size.textContent = entry.aid ? sizeLabel(entry.size) : 'uploading…';
+        li.appendChild(size);
+        var x = document.createElement('button');
+        x.type = 'button';
+        x.className = 'chat-upload-remove';
+        x.setAttribute('aria-label', 'Remove ' + entry.name);
+        x.title = 'Remove';
+        x.textContent = '×';
+        x.addEventListener('click', function () {
+            dropUpload(entry);
+            el.body.focus();
+        });
+        li.appendChild(x);
+        return li;
+    }
+
+    function dropUpload(entry) {
+        var i = uploads.indexOf(entry);
+        if (i !== -1) {
+            uploads.splice(i, 1);
+        }
+        if (entry.chip) {
+            entry.chip.remove();
+        }
+        showUploads();
+    }
+
+    function clearUploads() {
+        uploads = [];
+        el.uploads.replaceChildren();
+        showUploads();
+    }
+
+    function showUploads() {
+        el.uploads.hidden = uploads.length === 0;
+    }
+
+    function uploadsBusy() {
+        return uploads.some(function (u) { return !u.aid; });
     }
 
     /** What I just typed, shown at once until the server answers. */
@@ -1362,14 +1567,26 @@
 
     function send() {
         var text = el.body.value;
-        if (!state.open || el.body.disabled || text.trim() === '') {
+        if (!state.open || el.body.disabled) {
             return;
         }
         if (state.editing) {
-            saveEdit();
+            if (text.trim() !== '') {
+                saveEdit();
+            }
+            return;
+        }
+        if (text.trim() === '' && uploads.length === 0) {
+            return;
+        }
+        if (uploadsBusy()) {
+            el.note.textContent = 'Wait for the file to finish uploading.';
             return;
         }
         closeMentionList();
+        var sending = uploads.slice();
+        var attachmentIds = sending.map(function (u) { return u.aid; });
+        clearUploads();
         var cid = state.open;
         var tokenized = applyMentionTokens(text, mentionMap);
         var pending = pendingNode(tokenized);
@@ -1381,7 +1598,7 @@
         autosize();
         mentionMap = {};
 
-        call('ajax_send', {conversation_id: cid, body: tokenized})
+        call('ajax_send', {conversation_id: cid, body: tokenized, attachment_ids: attachmentIds})
             .done(function (r) {
                 if (!pending.isConnected) {
                     return;
@@ -1404,6 +1621,15 @@
                         el.body.value = text;
                         autosize();
                     }
+                    // the files are still unsent on the server: put their chips back
+                    sending.forEach(function (u) {
+                        if (uploads.indexOf(u) === -1) {
+                            u.chip = uploadChip(u);
+                            uploads.push(u);
+                            el.uploads.appendChild(u.chip);
+                        }
+                    });
+                    showUploads();
                     el.note.textContent = refusal(xhr, "Your message couldn't be sent — try again");
                 }
             });

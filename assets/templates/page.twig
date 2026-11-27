@@ -94,6 +94,11 @@
         <form class="chat-compose" method="post" action="" hidden>
             {{ csrf_field }}
             <label class="chat-sr" for="chat-body">Message</label>
+            <ul class="chat-uploads" aria-label="Files to send" hidden></ul>
+            <button type="button" class="chat-icon-btn chat-attach" title="Attach a file" aria-label="Attach a file">
+                <i class="fa-solid fa-paperclip" aria-hidden="true"></i>
+            </button>
+            <input type="file" class="chat-file-input" multiple hidden tabindex="-1" aria-hidden="true">
             <textarea id="chat-body" name="body" rows="1" maxlength="4000" placeholder="Write a message" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="chat-mention-list"></textarea>
             <ul id="chat-mention-list" class="chat-mention-list" role="listbox" hidden></ul>
             <button type="submit" class="chat-send">Send</button>

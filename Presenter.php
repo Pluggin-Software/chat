@@ -25,16 +25,22 @@ final class Presenter
     private Core $core;
     private Sealer $sealer;
     private Access $access;
+    private ?Attachments $attachments;
 
     /** @var array<int,string> names already looked up by this instance */
     private array $name_cache = [];
 
-    /** $access only answers me() here; one is built (no Chat roles needed) when none is passed. */
-    public function __construct(Core $core, Sealer $sealer, ?Access $access = null)
+    /**
+     * $access only answers me() here; one is built (no Chat roles needed)
+     * when none is passed. $attachments lists each message's files; one is
+     * built over the same Access and Sealer when none is passed.
+     */
+    public function __construct(Core $core, Sealer $sealer, ?Access $access = null, ?Attachments $attachments = null)
     {
-        $this->core   = $core;
-        $this->sealer = $sealer;
-        $this->access = $access ?? new Access($core, []);
+        $this->core        = $core;
+        $this->sealer      = $sealer;
+        $this->access      = $access ?? new Access($core, []);
+        $this->attachments = $attachments;
     }
 
     /** @return array<int,string> id => "First Last", one query */
@@ -130,15 +136,20 @@ final class Presenter
         return $ids === [] ? $body : self::render_mentions($body, $this->names($ids));
     }
 
-    /** Several rows, their authors' names looked up in one query. */
+    /** Several rows: their authors' names in one query, their files in one more. */
     public function messages(array $rows): array
     {
         $this->names(array_column($rows, 'user_id'));
+        $files = $this->attachments()->for_messages(array_column($rows, 'chat_messages_id'));
 
-        return array_map(fn(array $row): array => $this->message($row), $rows);
+        return array_map(
+            fn(array $row): array => $this->message($row, $files[(int) ($row['chat_messages_id'] ?? 0)] ?? []),
+            $rows
+        );
     }
 
-    public function message(array $row): array
+    /** $files: this message's attachments as Attachments::for_messages() lists them; looked up when null. */
+    public function message(array $row, ?array $files = null): array
     {
         $user_id = (int) ($row['user_id'] ?? 0);
         $deleted = ($row['deleted_at'] ?? null) !== null;
@@ -182,7 +193,7 @@ final class Presenter
             'parent_id'       => (int) ($row['parent_id'] ?? 0),
             'reply_count'     => (int) ($row['reply_count'] ?? 0),
             'reactions'       => is_array($reactions) ? $reactions : [],
-            'attachments'     => [],
+            'attachments'     => $deleted ? [] : ($files ?? $this->files_of((int) ($row['chat_messages_id'] ?? 0))),
             'mentions'        => array_values(array_unique($mentions)),
             // name => user id, for the composer only (chat.js's Edit seeds
             // its mention map from this; Task 9's @-completion fills the
@@ -296,6 +307,16 @@ final class Presenter
         ) ?: [];
 
         return array_map(static fn(array $r): int => (int) $r['user_id'], $rows);
+    }
+
+    private function files_of(int $message_id): array
+    {
+        return $message_id > 0 ? ($this->attachments()->for_messages([$message_id])[$message_id] ?? []) : [];
+    }
+
+    private function attachments(): Attachments
+    {
+        return $this->attachments ??= new Attachments($this->core, $this->access, $this->sealer);
     }
 
     private static function iso(string $datetime): string
