@@ -240,7 +240,7 @@ final class ManageTest extends TestCase
 
     public function testARoomCreatorCreatesARoomWithRoles(): void
     {
-        $this->actAs(42, [3, self::CREATOR]);
+        $this->actAs(42, [3, 10, self::CREATOR]);
 
         $out = $this->call('ajax_room_save', [
             'conversation_id' => '0', 'name' => 'Boats', 'topic' => 'All things afloat',
@@ -253,6 +253,31 @@ final class ManageTest extends TestCase
         $this->assertSame('10,11', $row['read_roles']);
         $this->assertSame('11', $row['post_roles']);
         // a new room opens, ready for its first message
+        $this->assertSame('/chat/m~/c/' . $out['conversation_id'], $out['redirect']);
+    }
+
+    public function testARoomCreatorWhoCannotReadTheirNewRoomGoesToTheRoomsList(): void
+    {
+        $this->actAs(42, [3, self::CREATOR]);
+
+        // read by Board (11) only, which 42 does not hold
+        $out = $this->call('ajax_room_save', ['conversation_id' => '0', 'name' => 'Board only', 'read_roles' => ['11']]);
+
+        $this->assertTrue($out['ok']);
+        $this->assertSame('/chat/m~/manage/rooms?saved=1&unreadable=1', $out['redirect']);
+
+        $page = $this->chat->rout_manage_rooms(['saved' => '1', 'unreadable' => '1'], []);
+        $this->assertStringContainsString("You can't read this room yourself", $page);
+        $this->assertStringContainsString('Board only', $page);
+    }
+
+    public function testARoomCreatorWhoCanReadTheirNewRoomLandsInIt(): void
+    {
+        $this->actAs(42, [3, 10, self::CREATOR]);
+
+        $out = $this->call('ajax_room_save', ['conversation_id' => '0', 'name' => 'Staff room', 'read_roles' => ['10']]);
+
+        $this->assertTrue($out['ok']);
         $this->assertSame('/chat/m~/c/' . $out['conversation_id'], $out['redirect']);
     }
 

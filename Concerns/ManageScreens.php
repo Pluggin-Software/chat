@@ -66,6 +66,7 @@ trait ManageScreens
         return $this->manage_render('manage-rooms', 'rooms', [
             'form'        => $form,
             'saved'       => self::flag($get, 'saved'),
+            'unreadable'  => self::flag($get, 'unreadable'),
             'new_link'    => $this->manage_link('rooms') . '/new',
             'rooms_link'  => $this->manage_link('rooms'),
             'search_box'  => $list->search_box(ListView::query($get), 'Search rooms'),
@@ -109,14 +110,24 @@ trait ManageScreens
             return $this->json_error($result['message'], $result['message'] === Access::NOT_THERE ? 403 : 400);
         }
 
-        // a new room opens, ready for its first message; an edit goes back
-        // to the Rooms list, which says it saved
+        // a new room opens, ready for its first message — when I can read
+        // it: a Room Creator who left their own roles out of who can read
+        // would land on "That conversation isn't there any more", so they go
+        // to the Rooms list, which says why. An edit goes back to the list.
+        $new_id = (int) $result['id'];
+        if ($id > 0) {
+            $redirect = $this->manage_link('rooms') . '?saved=1';
+        } else {
+            $room     = $this->access()->conversation($new_id);
+            $redirect = ($room !== null && $this->access()->can_read($room))
+                ? $this->conversation_link($new_id)
+                : $this->manage_link('rooms') . '?saved=1&unreadable=1';
+        }
+
         return $this->json([
             'ok'              => true,
-            'conversation_id' => (int) $result['id'],
-            'redirect'        => $id > 0
-                ? $this->manage_link('rooms') . '?saved=1'
-                : $this->conversation_link((int) $result['id']),
+            'conversation_id' => $new_id,
+            'redirect'        => $redirect,
         ]);
     }
 

@@ -14,7 +14,9 @@
         {% endif %}
     </div>
 
-    {% if saved %}
+    {% if saved and unreadable %}
+        <p class="chat-manage-notice" role="status">Saved. You can't read this room yourself, so it's listed here rather than opened.</p>
+    {% elseif saved %}
         <p class="chat-manage-notice" role="status">Saved.</p>
     {% endif %}
 
