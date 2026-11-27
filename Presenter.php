@@ -205,6 +205,7 @@ final class Presenter
             'created'         => self::iso((string) ($row['created_at'] ?? '')),
             'parent_id'       => (int) ($row['parent_id'] ?? 0),
             'reply_count'     => (int) ($row['reply_count'] ?? 0),
+            'last_reply_at'   => ($row['last_reply_at'] ?? null) !== null ? self::iso((string) $row['last_reply_at']) : null,
             'reactions'       => is_array($reactions) ? $reactions : [],
             'my_reactions'    => $deleted ? [] : ($my_reactions ?? $this->my_reactions_of((int) ($row['chat_messages_id'] ?? 0))),
             'attachments'     => $deleted ? [] : ($files ?? $this->files_of((int) ($row['chat_messages_id'] ?? 0))),

@@ -42,6 +42,7 @@ class Chat extends Modules implements ModulesInterface
         'ajax_mark_read', 'ajax_browse_rooms', 'ajax_rejoin', 'widget',
         'ajax_edit', 'ajax_delete', 'ajax_block', 'ajax_unblock', 'ajax_blocked',
         'ajax_search', 'ajax_members', 'ajax_upload', 'rout_file', 'ajax_react',
+        'ajax_thread',
     ];
 
     /** Poll interval (core_settings chat_poll_seconds), seconds. */
@@ -245,6 +246,13 @@ class Chat extends Modules implements ModulesInterface
      * `messages` newer than after_id and `changed` ones the page already
      * holds; `more` when too much changed and the page should reopen the
      * conversation instead; and the side list every time.
+     *
+     * When thread_id names an open thread, two more queries answer `thread`
+     * the same shape (`messages` / `changed` / `more`) for that thread's own
+     * replies only (Messages::changes()'s $parent_id filter) — never the
+     * rest of the conversation, and never a second access check: thread_id
+     * is only ever read within the conversation thread_id is already
+     * checked readable above.
      */
     public function ajax_poll($get = [], $post = [])
     {
@@ -252,14 +260,16 @@ class Chat extends Modules implements ModulesInterface
             return $this->json_error(self::SIGNED_OUT, 401);
         }
 
-        $id    = (int) ($post['conversation_id'] ?? 0);
-        $after = max(0, (int) ($post['after_id'] ?? 0));
+        $id     = (int) ($post['conversation_id'] ?? 0);
+        $after  = max(0, (int) ($post['after_id'] ?? 0));
+        $since  = (string) ($post['since'] ?? '');
+        $thread = max(0, (int) ($post['thread_id'] ?? 0));
 
         $out = ['ok' => true, 'messages' => [], 'changed' => [], 'more' => false, 'server_time' => self::now()];
 
         if ($id > 0) {
             // changes() makes the read check itself (one, not two, per poll)
-            $changes = $this->messages()->changes($id, $after, (string) ($post['since'] ?? ''));
+            $changes = $this->messages()->changes($id, $after, $since);
             if (!$changes['readable']) {
                 return $this->json_error(Access::NOT_THERE, 403);
             }
@@ -269,11 +279,62 @@ class Chat extends Modules implements ModulesInterface
             }
             $out['more']        = (bool) $changes['more'];
             $out['server_time'] = $changes['server_time'];
+
+            if ($thread > 0) {
+                $thread_after   = max(0, (int) ($post['thread_after_id'] ?? 0));
+                $thread_changes = $this->messages()->changes($id, $thread_after, $since, $thread);
+
+                $thread_out = ['messages' => [], 'changed' => [], 'more' => (bool) $thread_changes['more']];
+                foreach ($thread_changes['messages'] as $message) {
+                    $thread_out[$message['id'] > $thread_after ? 'messages' : 'changed'][] = $message;
+                }
+                $out['thread'] = $thread_out;
+            }
         }
 
         $out['list'] = $this->side_list();
 
         return $this->json($out);
+    }
+
+    /**
+     * A message's thread: the parent (presented like any message, even a
+     * deleted one — only its existence and readability are gated, the same
+     * as any other message), then up to a page of its replies, oldest
+     * first (before_id pages backward exactly like ajax_history). Refused
+     * with NOT_THERE — the same words and status as a conversation that
+     * cannot be read — for a parent that is missing, in a conversation I
+     * cannot read, or itself a reply: readability (and "is this even a
+     * thread parent") decides first, before anything about the message is
+     * revealed (Task 11's rule).
+     */
+    public function ajax_thread($get = [], $post = [])
+    {
+        if ($this->access()->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        $id  = (int) ($post['conversation_id'] ?? 0);
+        $mid = (int) ($post['message_id'] ?? 0);
+        if ($this->readable($id) === null) {
+            return $this->json_error(Access::NOT_THERE, 403);
+        }
+
+        $parent = $this->messages()->message($mid);
+        if ($parent === null || $parent['conversation_id'] !== $id || $parent['parent_id'] !== 0) {
+            return $this->json_error(Access::NOT_THERE, 403);
+        }
+
+        $before  = max(0, (int) ($post['before_id'] ?? 0));
+        $replies = $this->messages()->history($id, $before, $mid);
+
+        return $this->json([
+            'ok'          => true,
+            'parent'      => $parent,
+            'replies'     => $replies,
+            'has_earlier' => count($replies) >= Messages::PAGE,
+            'server_time' => self::now(),
+        ]);
     }
 
     /** Up to PEOPLE_LIMIT people matching q whom I may message (the DM rule, blocks either way). */

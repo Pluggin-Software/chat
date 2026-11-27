@@ -106,7 +106,39 @@
         </form>
     </section>
 
-    <aside class="chat-thread" aria-label="Thread" hidden></aside>
+    <aside class="chat-thread" aria-label="Thread" hidden>
+        <header class="chat-thread-head">
+            <button type="button" class="chat-icon-btn chat-thread-back" title="Back to the conversation" aria-label="Back to the conversation">
+                <i class="fa-solid fa-arrow-left" aria-hidden="true"></i>
+            </button>
+            <h2 class="chat-thread-title">Thread</h2>
+            <button type="button" class="chat-icon-btn chat-thread-close" title="Close thread" aria-label="Close thread">
+                <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+            </button>
+        </header>
+
+        <div class="chat-thread-log" role="log" aria-live="polite" aria-relevant="additions">
+            <div class="chat-thread-parent"></div>
+            <div class="chat-earlier">
+                <button type="button" class="chat-link-btn chat-thread-load-earlier" hidden>Load earlier replies</button>
+            </div>
+            <ol class="chat-thread-replies"></ol>
+        </div>
+
+        <form class="chat-thread-compose" method="post" action="">
+            {{ csrf_field }}
+            <label class="chat-sr" for="chat-thread-body">Reply</label>
+            <ul class="chat-thread-uploads" aria-label="Files to send" hidden></ul>
+            <button type="button" class="chat-icon-btn chat-thread-attach" title="Attach a file" aria-label="Attach a file">
+                <i class="fa-solid fa-paperclip" aria-hidden="true"></i>
+            </button>
+            <input type="file" class="chat-thread-file-input" multiple hidden tabindex="-1" aria-hidden="true">
+            <textarea id="chat-thread-body" name="body" rows="1" maxlength="4000" placeholder="Reply" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="chat-thread-mention-list"></textarea>
+            <ul id="chat-thread-mention-list" class="chat-mention-list" role="listbox" hidden></ul>
+            <button type="submit" class="chat-send chat-thread-send">Reply</button>
+            <p class="chat-thread-compose-note" role="status" aria-live="polite"></p>
+        </form>
+    </aside>
 
     <p class="chat-status" role="status" aria-live="polite" hidden>Reconnecting…</p>
 

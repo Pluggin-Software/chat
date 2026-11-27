@@ -68,7 +68,22 @@
         stopped: false,
         pendingSeq: 0,
         editing: 0,       // the message id being edited, 0 for none
-        uploadSeq: 0
+        uploadSeq: 0,
+
+        // the thread pane: threadId is the open parent's message id, 0 for
+        // none; threadGen is bumped by every thread open and close so a late
+        // ajax_thread or poll answer for a closed or since-reopened thread is
+        // dropped the same way gen drops a stale conversation answer
+        threadId: 0,
+        threadGen: 0,
+        threadLoading: false,
+        threadAfter: 0,
+        threadSince: '',
+        threadOldest: 0,
+        threadHasEarlier: false,
+        threadLoadingEarlier: false,
+        threadEditing: 0,
+        threadUploadSeq: 0
     };
 
     // Files chosen in the composer for the open conversation: each uploads
@@ -78,23 +93,44 @@
     // sweep deletes files that were never sent.
     var uploads = [];
 
+    // the thread composer's own chosen-but-not-sent files, same shape as
+    // uploads, kept apart so switching threads (or closing one) never mixes
+    // its chips with the main composer's
+    var threadUploads = [];
+
     // the last message object drawn for each id, so Edit can put the real
     // body (already opened and mention-rendered) back in the composer
-    // without scraping it out of the DOM
+    // without scraping it out of the DOM. Shared by the main log and the
+    // thread pane: a message id is unique across the whole page.
     var byId = {};
 
     // display name -> user id, for whatever @mentions the composer's text
     // currently means. The composer itself only ever shows "@Name" (never a
     // token): this map is what turns "@Name" back into "@[Name](user:id)"
     // right before posting. Edit seeds it from the message's mention_ids;
-    // Task 9's @-completion will fill it the same way as people are picked.
-    // Cleared on cancel and after a successful send or save.
+    // the @-completion fills it the same way as people are picked.
+    // Cleared on cancel and after a successful send or save. The thread
+    // composer keeps its own map (threadMentionMap below) — one per
+    // composer, never shared, so a pick in one never leaks into the other.
     var mentionMap = {};
+    var threadMentionMap = {};
 
     // The composer's @-completion dropdown: active while the caret follows
     // "@" plus at least one letter that started at the beginning of the text
-    // or after whitespace (never inside a word).
+    // or after whitespace (never inside a word). The thread composer keeps
+    // its own (threadMention below), same shape.
     var mention = {
+        active: false,
+        start: -1,
+        end: -1,
+        query: '',
+        items: [],
+        activeIndex: -1,
+        seq: 0,
+        timer: null
+    };
+
+    var threadMention = {
         active: false,
         start: -1,
         end: -1,
@@ -146,7 +182,23 @@
         mentionList: root.querySelector('#chat-mention-list'),
         attach: root.querySelector('.chat-attach'),
         fileInput: root.querySelector('.chat-file-input'),
-        uploads: root.querySelector('.chat-uploads')
+        uploads: root.querySelector('.chat-uploads'),
+
+        thread: root.querySelector('.chat-thread'),
+        threadBack: root.querySelector('.chat-thread-back'),
+        threadClose: root.querySelector('.chat-thread-close'),
+        threadLog: root.querySelector('.chat-thread-log'),
+        threadParent: root.querySelector('.chat-thread-parent'),
+        threadReplies: root.querySelector('.chat-thread-replies'),
+        threadEarlier: root.querySelector('.chat-thread-load-earlier'),
+        threadCompose: root.querySelector('.chat-thread-compose'),
+        threadBody: root.querySelector('.chat-thread-compose textarea'),
+        threadSend: root.querySelector('.chat-thread-send'),
+        threadNote: root.querySelector('.chat-thread-compose-note'),
+        threadMentionList: root.querySelector('#chat-thread-mention-list'),
+        threadAttach: root.querySelector('.chat-thread-attach'),
+        threadFileInput: root.querySelector('.chat-thread-file-input'),
+        threadUploads: root.querySelector('.chat-thread-uploads')
     };
 
     var MAX_UPLOAD_BYTES = (parseInt(boot.max_upload_mb, 10) || 10) * 1024 * 1024;
@@ -220,8 +272,17 @@
         // while a conversation is still opening, ask only for the list
         var asked = state.loading ? 0 : state.open;
         var gen = state.gen;
+        // while a thread is still opening (or none is), ask nothing for it
+        var askedThread = (!state.loading && !state.threadLoading) ? state.threadId : 0;
+        var tgen = state.threadGen;
 
-        call('ajax_poll', {conversation_id: asked, after_id: state.after, since: state.since})
+        call('ajax_poll', {
+            conversation_id: asked,
+            after_id: state.after,
+            since: state.since,
+            thread_id: askedThread,
+            thread_after_id: state.threadAfter
+        })
             .done(function (r) {
                 recovered();
                 if (r.list) {
@@ -236,6 +297,16 @@
                     merge(r.messages || [], r.changed || []);
                     state.since = r.server_time || state.since;
                     markReadIfLooking();
+
+                    // the thread's own gen: closed or reopened mid-request, drop it
+                    if (askedThread && tgen === state.threadGen && r.thread) {
+                        if (r.thread.more) {
+                            openThread(askedThread);
+                        } else {
+                            threadMerge(r.thread.messages || [], r.thread.changed || []);
+                            state.threadSince = r.server_time || state.threadSince;
+                        }
+                    }
                 }
             })
             .fail(function (xhr) {
@@ -497,6 +568,7 @@
         cancelEdit();
         closeMentionList();
         clearUploads();
+        closeThread();
 
         var known = listEntry(cid);
         el.title.textContent = known ? known.name : el.title.textContent;
@@ -569,6 +641,7 @@
         cancelEdit();
         closeMentionList();
         clearUploads();
+        closeThread();
         root.classList.remove('chat--open');
         el.title.textContent = '';
         el.topic.textContent = '';
@@ -597,6 +670,18 @@
         el.attach.disabled = !c.can_post;
         el.body.placeholder = c.can_post ? 'Write a message' : '';
         el.note.textContent = c.can_post ? '' : (c.post_note || '');
+        threadApplyPostability(c);
+    }
+
+    /** The thread composer follows the same can_post the main one does — one conversation, one rule. */
+    function threadApplyPostability(c) {
+        el.threadBody.disabled = !c.can_post;
+        el.threadSend.disabled = !c.can_post;
+        el.threadAttach.disabled = !c.can_post;
+        el.threadBody.placeholder = c.can_post ? 'Reply' : '';
+        if (!state.threadEditing) {
+            el.threadNote.textContent = c.can_post ? '' : (c.post_note || '');
+        }
     }
 
     function markOpenInList() {
@@ -624,6 +709,13 @@
 
     root.querySelector('.chat-back').addEventListener('click', function () {
         closeConversation('');
+    });
+
+    el.threadBack.addEventListener('click', function () {
+        closeThread();
+    });
+    el.threadClose.addEventListener('click', function () {
+        closeThread();
     });
 
     /* --------------------------------------------------------- messages */
@@ -712,8 +804,15 @@
         });
     }
 
-    /** A message as DOM nodes, every value from the server set as text. */
-    function messageNode(m) {
+    /**
+     * A message as DOM nodes, every value from the server set as text.
+     * opts.thread is true for a node drawn inside the thread pane (a reply,
+     * or the thread's own parent shown there): it gets no reply-count row
+     * and no "Reply in thread" menu item — a reply cannot itself be
+     * threaded, and the parent is already the thread you are looking at.
+     */
+    function messageNode(m, opts) {
+        opts = opts || {};
         if (m.id) {
             byId[m.id] = m;
         }
@@ -737,7 +836,7 @@
         when.textContent = timeLabel(m.created);
         head.appendChild(when);
         if (m.id && !m.deleted) {
-            head.appendChild(messageMenu(m));
+            head.appendChild(messageMenu(m, opts));
         }
         li.appendChild(head);
 
@@ -765,22 +864,40 @@
             li.appendChild(reactionsNode(m));
         }
 
-        if (m.reply_count > 0) {
-            var replies = document.createElement('div');
-            replies.className = 'chat-msg-replies';
-            replies.textContent = m.reply_count === 1 ? '1 reply' : m.reply_count + ' replies';
-            li.appendChild(replies);
+        if (!opts.thread && m.reply_count > 0) {
+            li.appendChild(repliesNode(m));
         }
 
         return li;
     }
 
+    /** "3 replies" (or "1 reply") plus the last reply's time, opening the thread. */
+    function repliesNode(m) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'chat-msg-replies';
+        btn.setAttribute('data-msg-action', 'thread');
+        var link = document.createElement('span');
+        link.className = 'chat-msg-replies-link';
+        link.textContent = m.reply_count === 1 ? '1 reply' : m.reply_count + ' replies';
+        btn.appendChild(link);
+        if (m.last_reply_at) {
+            var when = document.createElement('span');
+            when.className = 'chat-msg-replies-time';
+            when.textContent = timeLabel(m.last_reply_at);
+            btn.appendChild(when);
+        }
+        return btn;
+    }
+
     /**
-     * The per-message ⋯ menu: Edit and Delete on my own messages, Delete
+     * The per-message ⋯ menu: Reply in thread on a top-level message shown
+     * outside the thread pane, Edit and Delete on my own messages, Delete
      * for a moderator on anyone's, and Block on someone else's — never
      * window.confirm(), a small inline bar asks instead (confirmOnMessage()).
      */
-    function messageMenu(m) {
+    function messageMenu(m, opts) {
+        opts = opts || {};
         var mine = m.user_id === boot.me;
         var canModerate = !!(state.conv && state.conv.can_moderate);
 
@@ -805,6 +922,9 @@
         items.setAttribute('role', 'menu');
         items.hidden = true;
 
+        if (!opts.thread && !m.parent_id) {
+            items.appendChild(msgMenuItem('thread', 'Reply in thread'));
+        }
         if (mine) {
             items.appendChild(msgMenuItem('edit', 'Edit'));
         }
@@ -840,10 +960,11 @@
     }
 
     function closeAllMsgMenus() {
-        Array.prototype.forEach.call(el.messages.querySelectorAll('.chat-msg-menu-items'), function (ul) {
+        // root, not el.messages: a menu can be open in the thread pane too
+        Array.prototype.forEach.call(root.querySelectorAll('.chat-msg-menu-items'), function (ul) {
             ul.hidden = true;
         });
-        Array.prototype.forEach.call(el.messages.querySelectorAll('.chat-msg-menu-btn'), function (b) {
+        Array.prototype.forEach.call(root.querySelectorAll('.chat-msg-menu-btn'), function (b) {
             b.setAttribute('aria-expanded', 'false');
         });
     }
@@ -854,7 +975,14 @@
         }
     });
 
-    el.messages.addEventListener('click', function (e) {
+    /**
+     * One message-menu click handler for both logs. inThread is true when
+     * the click came from inside the thread pane (its replies, or the
+     * thread's own parent slot), which answers Edit with threadStartEdit()
+     * instead of startEdit() and never answers "thread" (that item is never
+     * drawn there — messageMenu()'s own opts.thread check).
+     */
+    function handleMsgAction(e, inThread) {
         var action = e.target.closest('[data-msg-action]');
         if (!action) {
             return;
@@ -867,8 +995,14 @@
         closeAllMsgMenus();
 
         var kind = action.getAttribute('data-msg-action');
-        if (kind === 'edit') {
-            startEdit(mid);
+        if (kind === 'thread') {
+            openThread(mid);
+        } else if (kind === 'edit') {
+            if (inThread) {
+                threadStartEdit(mid);
+            } else {
+                startEdit(mid);
+            }
         } else if (kind === 'delete') {
             confirmOnMessage(li, 'Delete this message?', 'Delete', function () {
                 deleteMessage(mid);
@@ -880,11 +1014,19 @@
         } else if (kind === 'unblock') {
             unblockPerson(uid, name, action);
         }
+    }
+
+    el.messages.addEventListener('click', function (e) {
+        handleMsgAction(e, false);
+    });
+    el.threadLog.addEventListener('click', function (e) {
+        handleMsgAction(e, true);
     });
 
     /** A small bar in the message itself, never window.confirm(). */
     function confirmOnMessage(li, text, actionLabel, onConfirm) {
-        Array.prototype.forEach.call(el.messages.querySelectorAll('.chat-msg-confirm'), function (bar) {
+        // root, not el.messages: the same bar pattern is used in the thread pane
+        Array.prototype.forEach.call(root.querySelectorAll('.chat-msg-confirm'), function (bar) {
             bar.remove();
         });
 
@@ -959,11 +1101,7 @@
         call('ajax_edit', {message_id: mid, body: tokenized})
             .done(function (r) {
                 if (r.message) {
-                    var existing = findMessage(r.message.id);
-                    if (existing) {
-                        existing.replaceWith(messageNode(r.message));
-                        regroup();
-                    }
+                    updateMessageEverywhere(r.message);
                 }
                 cancelEdit();
             })
@@ -979,18 +1117,23 @@
             });
     }
 
+    /**
+     * Deletes a message wherever it lives — the main log, the thread pane's
+     * replies, or (as the open thread's own parent) both. Shared by the
+     * main log's menu and the thread pane's: the request and the update are
+     * the same either way, only where the menu was opened differs.
+     */
     function deleteMessage(mid) {
         if (state.editing === mid) {
             cancelEdit();
         }
+        if (state.threadEditing === mid) {
+            threadCancelEdit();
+        }
         call('ajax_delete', {message_id: mid})
             .done(function (r) {
                 if (r.message) {
-                    var existing = findMessage(mid);
-                    if (existing) {
-                        existing.replaceWith(messageNode(r.message));
-                        regroup();
-                    }
+                    updateMessageEverywhere(r.message);
                 }
             })
             .fail(function (xhr) {
@@ -1001,6 +1144,30 @@
                 setStatus(refusal(xhr, "That message couldn't be deleted"));
                 setTimeout(function () { setStatus(''); }, 4000);
             });
+    }
+
+    /**
+     * Puts a freshly-saved or freshly-deleted message back wherever it is
+     * drawn: the main log (if it is there), the open thread's parent slot
+     * (if this is that thread's parent), and the thread's own replies list
+     * (if it is a reply shown there) — any, all, or none of the three.
+     */
+    function updateMessageEverywhere(m) {
+        byId[m.id] = m;
+
+        var mainNode = findMessage(m.id);
+        if (mainNode) {
+            mainNode.replaceWith(messageNode(m));
+            regroup();
+        }
+        if (state.threadId === m.id) {
+            renderThreadParent(m);
+        }
+        var replyNode = threadFindMessage(m.id);
+        if (replyNode) {
+            replyNode.replaceWith(messageNode(m, {thread: true}));
+            threadRegroup();
+        }
     }
 
     /** button is this message's Block menu item, flipped to Unblock on success (click again to undo). */
@@ -1199,7 +1366,7 @@
         }
     });
 
-    el.messages.addEventListener('click', function (e) {
+    function handleReactionClick(e) {
         var btn = e.target.closest('[data-react-emoji]');
         if (!btn || btn.disabled) {
             return;
@@ -1213,7 +1380,10 @@
         var emoji = btn.getAttribute('data-react-emoji');
         closeAllReactionPickers();
         toggleReaction(mid, emoji);
-    });
+    }
+
+    el.messages.addEventListener('click', handleReactionClick);
+    el.threadLog.addEventListener('click', handleReactionClick);
 
     /**
      * Optimistic: the pill moves at once, then the request reconciles it
@@ -1258,7 +1428,12 @@
             });
     }
 
-    /** Redraws one message's reaction row in place, without touching the rest of it. */
+    /**
+     * Redraws one message's reaction row in place, without touching the
+     * rest of it — wherever that message is drawn (main log, the open
+     * thread's parent slot, its replies list), the same as
+     * updateMessageEverywhere() but for the one row a reaction touches.
+     */
     function applyReactions(mid, counts, mine) {
         var m = byId[mid];
         if (!m) {
@@ -1266,10 +1441,21 @@
         }
         m.reactions = counts;
         m.my_reactions = mine;
-        var li = findMessage(mid);
-        if (!li) {
-            return;
+
+        var mainLi = findMessage(mid);
+        if (mainLi) {
+            replaceReactionsNode(mainLi, m);
         }
+        if (state.threadId === mid) {
+            renderThreadParent(m);
+        }
+        var replyLi = threadFindMessage(mid);
+        if (replyLi) {
+            replaceReactionsNode(replyLi, m);
+        }
+    }
+
+    function replaceReactionsNode(li, m) {
         var old = li.querySelector('.chat-msg-reactions');
         var fresh = reactionsNode(m);
         if (old) {
@@ -1552,6 +1738,392 @@
     });
     el.earlier.addEventListener('click', loadEarlier);
 
+    /* ------------------------------------------------------------ thread */
+
+    /** Only within the thread pane's own replies list — never the main log. */
+    function threadFindMessage(mid) {
+        return el.threadReplies.querySelector('[data-message-id="' + String(parseInt(mid, 10)) + '"]');
+    }
+
+    function maxThreadId(messages) {
+        var n = state.threadAfter;
+        messages.forEach(function (m) {
+            n = Math.max(n, m.id);
+        });
+        return n;
+    }
+
+    function threadNearBottom() {
+        return el.threadLog.scrollHeight - el.threadLog.scrollTop - el.threadLog.clientHeight < NEAR_BOTTOM;
+    }
+
+    function threadScrollToEnd() {
+        el.threadLog.scrollTop = el.threadLog.scrollHeight;
+    }
+
+    /** A run of replies from one person within a few minutes shows its name once, same rule as the main log. */
+    function threadRegroup() {
+        var prev = null;
+        Array.prototype.forEach.call(el.threadReplies.children, function (li) {
+            var same = prev
+                && prev.getAttribute('data-user') === li.getAttribute('data-user')
+                && Math.abs(Date.parse(li.getAttribute('data-created')) - Date.parse(prev.getAttribute('data-created'))) < GROUP_GAP_MS;
+            li.classList.toggle('chat-msg--cont', !!same);
+            prev = li;
+        });
+    }
+
+    /** The parent, drawn like any message (its own menu, reactions, files — just no reply-count row or "Reply in thread"). */
+    function renderThreadParent(m) {
+        byId[m.id] = m;
+        el.threadParent.replaceChildren(messageNode(m, {thread: true}));
+    }
+
+    /**
+     * Opens the thread pane for message id mid (a top-level message in the
+     * open conversation): draws what is already known of it at once, then
+     * asks ajax_thread for the parent and its replies. gen is the main
+     * conversation's generation and tgen this thread's own — captured
+     * before the request, checked when it answers, so closing the
+     * conversation, or closing or reopening this thread, drops a late
+     * answer instead of drawing it.
+     */
+    function openThread(mid) {
+        if (!state.open || !mid) {
+            return;
+        }
+        closeThread();
+
+        var gen = state.gen;
+        var tgen = ++state.threadGen;
+        var cid = state.open;
+        state.threadId = mid;
+        state.threadLoading = true;
+        state.threadAfter = 0;
+        state.threadSince = '';
+        state.threadOldest = 0;
+        state.threadHasEarlier = false;
+
+        var known = byId[mid];
+        if (known) {
+            renderThreadParent(known);
+        }
+        if (state.conv) {
+            threadApplyPostability(state.conv);
+        }
+        root.classList.add('chat--thread-open');
+        el.thread.hidden = false;
+
+        call('ajax_thread', {conversation_id: cid, message_id: mid})
+            .done(function (r) {
+                if (gen !== state.gen || tgen !== state.threadGen) {
+                    return;
+                }
+                state.threadLoading = false;
+                if (r.parent) {
+                    renderThreadParent(r.parent);
+                }
+                var replies = r.replies || [];
+                replies.forEach(function (reply) {
+                    if (!threadFindMessage(reply.id)) {
+                        el.threadReplies.appendChild(messageNode(reply, {thread: true}));
+                    }
+                });
+                state.threadAfter = maxThreadId(replies);
+                state.threadOldest = replies.length ? replies[0].id : 0;
+                state.threadHasEarlier = !!r.has_earlier;
+                el.threadEarlier.hidden = !state.threadHasEarlier;
+                state.threadSince = r.server_time || '';
+                threadRegroup();
+                threadScrollToEnd();
+            })
+            .fail(function (xhr) {
+                if (gen !== state.gen || tgen !== state.threadGen) {
+                    return;
+                }
+                state.threadLoading = false;
+                if (xhr.status === 401) {
+                    signedOut();
+                    return;
+                }
+                closeThread();
+                setStatus(refusal(xhr, "That thread couldn't be opened"));
+                setTimeout(function () { setStatus(''); }, 4000);
+            });
+    }
+
+    /** Back to no thread open; harmless to call when none is. */
+    function closeThread() {
+        if (!state.threadId) {
+            return;
+        }
+        state.threadGen++;
+        state.threadId = 0;
+        state.threadLoading = false;
+        state.threadAfter = 0;
+        state.threadSince = '';
+        state.threadOldest = 0;
+        state.threadHasEarlier = false;
+        state.threadLoadingEarlier = false;
+        threadCancelEdit();
+        threadCloseMentionList();
+        threadClearUploads();
+        root.classList.remove('chat--thread-open');
+        el.thread.hidden = true;
+        el.threadParent.replaceChildren();
+        el.threadReplies.replaceChildren();
+        el.threadNote.textContent = '';
+    }
+
+    /** New and changed replies from the poll's thread portion, same shape as merge(). */
+    function threadMerge(fresh, changed) {
+        var stick = threadNearBottom();
+
+        changed.concat(fresh).forEach(function (m) {
+            state.threadAfter = Math.max(state.threadAfter, m.id);
+            var have = threadFindMessage(m.id);
+            if (have) {
+                have.replaceWith(messageNode(m, {thread: true}));
+            } else if (m.id > state.threadOldest || state.threadOldest === 0) {
+                el.threadReplies.appendChild(messageNode(m, {thread: true}));
+                if (state.threadOldest === 0) {
+                    state.threadOldest = m.id;
+                }
+            }
+        });
+
+        threadRegroup();
+        if (stick && fresh.length) {
+            threadScrollToEnd();
+        }
+    }
+
+    function threadLoadEarlier() {
+        if (!state.threadId || !state.threadHasEarlier || state.threadLoadingEarlier || !state.threadOldest) {
+            return;
+        }
+        state.threadLoadingEarlier = true;
+        var mid = state.threadId;
+        var cid = state.open;
+        var gen = state.gen;
+        var tgen = state.threadGen;
+        var height = el.threadLog.scrollHeight;
+        var top = el.threadLog.scrollTop;
+
+        call('ajax_thread', {conversation_id: cid, message_id: mid, before_id: state.threadOldest})
+            .done(function (r) {
+                if (gen !== state.gen || tgen !== state.threadGen) {
+                    return;
+                }
+                var page = r.replies || [];
+                var nodes = document.createDocumentFragment();
+                page.forEach(function (m) {
+                    if (!threadFindMessage(m.id)) {
+                        nodes.appendChild(messageNode(m, {thread: true}));
+                    }
+                });
+                el.threadReplies.insertBefore(nodes, el.threadReplies.firstChild);
+                if (page.length) {
+                    state.threadOldest = page[0].id;
+                }
+                state.threadHasEarlier = !!r.has_earlier;
+                el.threadEarlier.hidden = !state.threadHasEarlier;
+                threadRegroup();
+                // keep what was on screen where it was
+                el.threadLog.scrollTop = el.threadLog.scrollHeight - height + top;
+            })
+            .always(function () {
+                state.threadLoadingEarlier = false;
+            });
+    }
+
+    el.threadLog.addEventListener('scroll', function () {
+        if (el.threadLog.scrollTop < NEAR_BOTTOM) {
+            threadLoadEarlier();
+        }
+    });
+    el.threadEarlier.addEventListener('click', threadLoadEarlier);
+
+    /* ----------------------------------------------- thread: edit / delete */
+
+    function threadStartEdit(mid) {
+        var m = byId[mid];
+        if (!m || el.threadBody.disabled) {
+            return;
+        }
+        threadCloseMentionList();
+        state.threadEditing = mid;
+        threadMentionMap = {};
+        var ids = m.mention_ids || {};
+        Object.keys(ids).forEach(function (name) {
+            threadMentionMap[name] = ids[name];
+        });
+        el.threadBody.value = m.body;
+        threadAutosize();
+        el.threadBody.focus();
+        el.threadSend.textContent = 'Save';
+        el.threadNote.textContent = 'Editing — Esc to cancel';
+    }
+
+    function threadCancelEdit() {
+        if (!state.threadEditing) {
+            return;
+        }
+        state.threadEditing = 0;
+        threadMentionMap = {};
+        el.threadBody.value = '';
+        threadAutosize();
+        el.threadSend.textContent = 'Reply';
+        el.threadNote.textContent = '';
+    }
+
+    function threadSaveEdit() {
+        threadCloseMentionList();
+        var mid = state.threadEditing;
+        var tokenized = applyMentionTokens(el.threadBody.value, threadMentionMap);
+        el.threadSend.disabled = true;
+
+        call('ajax_edit', {message_id: mid, body: tokenized})
+            .done(function (r) {
+                if (r.message) {
+                    updateMessageEverywhere(r.message);
+                }
+                threadCancelEdit();
+            })
+            .fail(function (xhr) {
+                if (xhr.status === 401) {
+                    signedOut();
+                    return;
+                }
+                el.threadNote.textContent = refusal(xhr, "Your edit couldn't be saved — try again");
+            })
+            .always(function () {
+                el.threadSend.disabled = false;
+            });
+    }
+
+    function threadAutosize() {
+        el.threadBody.style.height = 'auto';
+        el.threadBody.style.height = Math.min(el.threadBody.scrollHeight, 200) + 'px';
+    }
+
+    /* ------------------------------------------------- thread: uploads */
+
+    el.threadAttach.addEventListener('click', function () {
+        if (!state.open || !state.threadId || el.threadAttach.disabled) {
+            return;
+        }
+        el.threadFileInput.click();
+    });
+
+    el.threadFileInput.addEventListener('change', function () {
+        var files = Array.prototype.slice.call(el.threadFileInput.files || []);
+        el.threadFileInput.value = '';
+        files.forEach(threadUploadFile);
+    });
+
+    function threadUploadFile(file) {
+        var cid = state.open;
+        if (!cid || !state.threadId) {
+            return;
+        }
+        if (file.size > MAX_UPLOAD_BYTES) {
+            el.threadNote.textContent = 'That file is over ' + (parseInt(boot.max_upload_mb, 10) || 10) + ' MB.';
+            return;
+        }
+        el.threadNote.textContent = '';
+
+        var entry = {key: ++state.threadUploadSeq, aid: 0, name: file.name, size: file.size, chip: null};
+        entry.chip = threadUploadChip(entry);
+        threadUploads.push(entry);
+        el.threadUploads.appendChild(entry.chip);
+        threadShowUploads();
+
+        var form = new window.FormData();
+        form.append('conversation_id', String(cid));
+        form.append('file', file, file.name);
+
+        call('ajax_upload', form)
+            .done(function (r) {
+                if (cid !== state.open || threadUploads.indexOf(entry) === -1) {
+                    return;
+                }
+                if (!r || !r.attachment) {
+                    threadDropUpload(entry);
+                    el.threadNote.textContent = "The file didn't arrive — try again.";
+                    return;
+                }
+                entry.aid = r.attachment.id;
+                entry.name = r.attachment.name;
+                entry.size = r.attachment.size;
+                var fresh = threadUploadChip(entry);
+                entry.chip.replaceWith(fresh);
+                entry.chip = fresh;
+            })
+            .fail(function (xhr) {
+                if (cid !== state.open || threadUploads.indexOf(entry) === -1) {
+                    return;
+                }
+                threadDropUpload(entry);
+                if (xhr.status === 401) {
+                    signedOut();
+                    return;
+                }
+                el.threadNote.textContent = refusal(xhr, "The file didn't arrive — try again.");
+            });
+    }
+
+    function threadUploadChip(entry) {
+        var li = document.createElement('li');
+        li.className = 'chat-upload' + (entry.aid ? '' : ' chat-upload--busy');
+        var name = document.createElement('span');
+        name.className = 'chat-upload-name';
+        name.textContent = entry.name;
+        name.title = entry.name;
+        li.appendChild(name);
+        var size = document.createElement('span');
+        size.className = 'chat-upload-size';
+        size.textContent = entry.aid ? sizeLabel(entry.size) : 'uploading…';
+        li.appendChild(size);
+        var x = document.createElement('button');
+        x.type = 'button';
+        x.className = 'chat-upload-remove';
+        x.setAttribute('aria-label', 'Remove ' + entry.name);
+        x.title = 'Remove';
+        x.textContent = '×';
+        x.addEventListener('click', function () {
+            threadDropUpload(entry);
+            el.threadBody.focus();
+        });
+        li.appendChild(x);
+        return li;
+    }
+
+    function threadDropUpload(entry) {
+        var i = threadUploads.indexOf(entry);
+        if (i !== -1) {
+            threadUploads.splice(i, 1);
+        }
+        if (entry.chip) {
+            entry.chip.remove();
+        }
+        threadShowUploads();
+    }
+
+    function threadClearUploads() {
+        threadUploads = [];
+        el.threadUploads.replaceChildren();
+        threadShowUploads();
+    }
+
+    function threadShowUploads() {
+        el.threadUploads.hidden = threadUploads.length === 0;
+    }
+
+    function threadUploadsBusy() {
+        return threadUploads.some(function (u) { return !u.aid; });
+    }
+
     /* --------------------------------------------------------- sending */
 
     el.compose.addEventListener('submit', function (e) {
@@ -1626,8 +2198,8 @@
      * beginning of the text or right after whitespace — never inside a
      * word, so "name@example.com" or "@Bentley" mid-type never opens it.
      */
-    function mentionQueryAt(pos) {
-        var before = el.body.value.slice(0, pos);
+    function mentionQueryAt(body, pos) {
+        var before = body.value.slice(0, pos);
         var m = before.match(/(?:^|\s)@([A-Za-z][A-Za-z'-]{0,39})$/);
         if (!m) {
             return null;
@@ -1640,7 +2212,7 @@
             closeMentionList();
             return;
         }
-        var hit = mentionQueryAt(el.body.selectionStart);
+        var hit = mentionQueryAt(el.body, el.body.selectionStart);
         if (!hit) {
             closeMentionList();
             return;
@@ -1733,6 +2305,107 @@
             return;
         }
         pickMention(parseInt(b.getAttribute('data-mention-person'), 10), b.getAttribute('data-mention-name'));
+    });
+
+    /* ----------------------------------------- thread: @-mention completion */
+
+    function threadCheckMention() {
+        if (!state.open || el.threadBody.disabled || el.threadBody.selectionStart !== el.threadBody.selectionEnd) {
+            threadCloseMentionList();
+            return;
+        }
+        var hit = mentionQueryAt(el.threadBody, el.threadBody.selectionStart);
+        if (!hit) {
+            threadCloseMentionList();
+            return;
+        }
+        threadMention.active = true;
+        threadMention.start = hit.start;
+        threadMention.end = el.threadBody.selectionStart;
+        threadMention.query = hit.query;
+        clearTimeout(threadMention.timer);
+        threadMention.timer = setTimeout(threadFetchMentionMatches, 250);
+    }
+
+    function threadFetchMentionMatches() {
+        if (!threadMention.active) {
+            return;
+        }
+        var ticket = ++threadMention.seq;
+        var cid = state.open;
+        call('ajax_members', {conversation_id: cid, q: threadMention.query}).done(function (r) {
+            if (ticket !== threadMention.seq || !threadMention.active || cid !== state.open) {
+                return;
+            }
+            threadRenderMentionList(r.people || []);
+        });
+    }
+
+    function threadRenderMentionList(people) {
+        threadMention.items = people;
+        threadMention.activeIndex = people.length ? 0 : -1;
+        el.threadMentionList.replaceChildren();
+        if (!people.length) {
+            el.threadMentionList.hidden = true;
+            el.threadBody.setAttribute('aria-expanded', 'false');
+            return;
+        }
+        var items = document.createDocumentFragment();
+        people.forEach(function (p, i) {
+            var li = document.createElement('li');
+            li.setAttribute('role', 'option');
+            var b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'chat-mention-item' + (i === 0 ? ' is-active' : '');
+            b.setAttribute('data-mention-person', String(p.id));
+            b.setAttribute('data-mention-name', p.name);
+            b.textContent = p.name;
+            li.appendChild(b);
+            items.appendChild(li);
+        });
+        el.threadMentionList.replaceChildren(items);
+        el.threadMentionList.hidden = false;
+        el.threadBody.setAttribute('aria-expanded', 'true');
+    }
+
+    function threadMoveMentionActive(delta) {
+        if (!threadMention.items.length) {
+            return;
+        }
+        threadMention.activeIndex = (threadMention.activeIndex + delta + threadMention.items.length) % threadMention.items.length;
+        Array.prototype.forEach.call(el.threadMentionList.querySelectorAll('.chat-mention-item'), function (b, i) {
+            b.classList.toggle('is-active', i === threadMention.activeIndex);
+        });
+    }
+
+    function threadPickMention(id, name) {
+        var text = el.threadBody.value;
+        var insert = '@' + name + ' ';
+        el.threadBody.value = text.slice(0, threadMention.start) + insert + text.slice(threadMention.end);
+        var caret = threadMention.start + insert.length;
+        el.threadBody.setSelectionRange(caret, caret);
+        threadMentionMap[name] = id;
+        threadCloseMentionList();
+        threadAutosize();
+        el.threadBody.focus();
+    }
+
+    function threadCloseMentionList() {
+        threadMention.active = false;
+        threadMention.items = [];
+        threadMention.activeIndex = -1;
+        clearTimeout(threadMention.timer);
+        el.threadMentionList.hidden = true;
+        el.threadMentionList.replaceChildren();
+        el.threadBody.setAttribute('aria-expanded', 'false');
+    }
+
+    el.threadMentionList.addEventListener('click', function (e) {
+        var b = e.target.closest('[data-mention-person]');
+        if (!b) {
+            return;
+        }
+        threadPickMention(parseInt(b.getAttribute('data-mention-person'), 10), b.getAttribute('data-mention-name'));
     });
 
     /** Regex-escape one piece of text so it can go inside a RegExp literal. */
@@ -1830,6 +2503,142 @@
                     });
                     showUploads();
                     el.note.textContent = refusal(xhr, "Your message couldn't be sent — try again");
+                }
+            });
+    }
+
+    /* ------------------------------------------------------- thread: compose */
+
+    el.threadCompose.addEventListener('submit', function (e) {
+        e.preventDefault();
+        threadSend();
+    });
+
+    el.threadBody.addEventListener('keydown', function (e) {
+        if (threadMention.active && !el.threadMentionList.hidden) {
+            if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                threadMoveMentionActive(1);
+                return;
+            }
+            if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                threadMoveMentionActive(-1);
+                return;
+            }
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                var picked = threadMention.items[threadMention.activeIndex];
+                if (picked) {
+                    threadPickMention(picked.id, picked.name);
+                }
+                return;
+            }
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                threadCloseMentionList();
+                return;
+            }
+        }
+        if (e.key === 'Escape' && state.threadEditing) {
+            e.preventDefault();
+            threadCancelEdit();
+        } else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+            e.preventDefault();
+            threadSend();
+        }
+    });
+
+    el.threadBody.addEventListener('input', function () {
+        threadAutosize();
+        threadCheckMention();
+    });
+
+    ['keyup', 'click'].forEach(function (type) {
+        el.threadBody.addEventListener(type, function (e) {
+            if (type === 'keyup' && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].indexOf(e.key) === -1) {
+                return;
+            }
+            threadCheckMention();
+        });
+    });
+
+    document.addEventListener('click', function (e) {
+        if (!e.target.closest('.chat-thread-compose')) {
+            threadCloseMentionList();
+        }
+    });
+
+    function threadSend() {
+        var text = el.threadBody.value;
+        if (!state.open || !state.threadId || el.threadBody.disabled) {
+            return;
+        }
+        if (state.threadEditing) {
+            if (text.trim() !== '') {
+                threadSaveEdit();
+            }
+            return;
+        }
+        if (text.trim() === '' && threadUploads.length === 0) {
+            return;
+        }
+        if (threadUploadsBusy()) {
+            el.threadNote.textContent = 'Wait for the file to finish uploading.';
+            return;
+        }
+        threadCloseMentionList();
+        var sending = threadUploads.slice();
+        var attachmentIds = sending.map(function (u) { return u.aid; });
+        threadClearUploads();
+        var cid = state.open;
+        var parentId = state.threadId;
+        var tokenized = applyMentionTokens(text, threadMentionMap);
+        var pending = pendingNode(tokenized);
+        el.threadReplies.appendChild(pending);
+        threadRegroup();
+        threadScrollToEnd();
+        el.threadBody.value = '';
+        el.threadNote.textContent = '';
+        threadAutosize();
+        threadMentionMap = {};
+
+        call('ajax_send', {conversation_id: cid, body: tokenized, parent_id: parentId, attachment_ids: attachmentIds})
+            .done(function (r) {
+                if (!pending.isConnected) {
+                    return;
+                }
+                if (r.message && !threadFindMessage(r.message.id)) {
+                    pending.replaceWith(messageNode(r.message, {thread: true}));
+                } else {
+                    pending.remove();
+                }
+                threadRegroup();
+                if (r.message && state.threadId === parentId) {
+                    state.threadAfter = Math.max(state.threadAfter, r.message.id);
+                }
+            })
+            .fail(function (xhr) {
+                pending.remove();
+                if (xhr.status === 401) {
+                    signedOut();
+                    return;
+                }
+                if (cid === state.open && state.threadId === parentId) {
+                    if (el.threadBody.value === '') {
+                        el.threadBody.value = text;
+                        threadAutosize();
+                    }
+                    // the files are still unsent on the server: put their chips back
+                    sending.forEach(function (u) {
+                        if (threadUploads.indexOf(u) === -1) {
+                            u.chip = threadUploadChip(u);
+                            threadUploads.push(u);
+                            el.threadUploads.appendChild(u.chip);
+                        }
+                    });
+                    threadShowUploads();
+                    el.threadNote.textContent = refusal(xhr, "Your reply couldn't be sent — try again");
                 }
             });
     }
@@ -2130,7 +2939,7 @@
                 // the same person's per-message menu, if one is open, flips
                 // its own item back to "Block" (messageMenu() re-reads this
                 // next time it is opened; nothing stale is left checked)
-                Array.prototype.forEach.call(el.messages.querySelectorAll('[data-msg-action="unblock"]'), function (b) {
+                Array.prototype.forEach.call(root.querySelectorAll('[data-msg-action="unblock"]'), function (b) {
                     var li = b.closest('.chat-msg');
                     if (li && parseInt(li.getAttribute('data-user'), 10) === uid) {
                         b.setAttribute('data-msg-action', 'block');

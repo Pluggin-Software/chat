@@ -247,9 +247,16 @@ final class Messages
      * false (and nothing else is said) when I cannot read the conversation
      * or it is not there, so a caller needs no access check of its own.
      *
+     * $parent_id null (the default) asks the conversation as a whole, top
+     * level and thread replies both mixed together — the shape the main
+     * poll has always used, and still uses, since the client already keeps
+     * replies out of the main log itself (isTop()). Given a message id, it
+     * asks only that thread's own replies, so the open thread's poll costs
+     * the same two queries without the main poll's rows in them.
+     *
      * @return array{messages: list<array>, server_time: string, more: bool, readable: bool}
      */
-    public function changes(int $conversation_id, int $after_id, string $since): array
+    public function changes(int $conversation_id, int $after_id, string $since, ?int $parent_id = null): array
     {
         // taken before the read, so nothing written during it is missed next time
         $server_time = date('Y-m-d H:i:s');
@@ -260,22 +267,29 @@ final class Messages
 
         $after = max(0, $after_id);
 
+        $params = ['c' => $conversation_id, 'a' => $after];
+        $thread = '';
+        if ($parent_id !== null) {
+            $thread = ' AND parent_id = :p';
+            $params['p'] = max(0, $parent_id);
+        }
+
         $new = $this->core->db->select(
             'SELECT * FROM chat_messages
-             WHERE conversation_id = :c AND chat_messages_id > :a
+             WHERE conversation_id = :c' . $thread . ' AND chat_messages_id > :a
              ORDER BY chat_messages_id
              LIMIT ' . (self::MAX_CHANGES + 1),
-            ['c' => $conversation_id, 'a' => $after]
+            $params
         ) ?: [];
 
         $changed = [];
         if (preg_match('/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/', $since) === 1) {
             $changed = $this->core->db->select(
                 'SELECT * FROM chat_messages
-                 WHERE conversation_id = :c AND chat_messages_id <= :a AND changed_at >= :s
+                 WHERE conversation_id = :c' . $thread . ' AND chat_messages_id <= :a AND changed_at >= :s
                  ORDER BY chat_messages_id
                  LIMIT ' . (self::MAX_CHANGES + 1),
-                ['c' => $conversation_id, 'a' => $after, 's' => $since]
+                $params + ['s' => $since]
             ) ?: [];
         }
 
