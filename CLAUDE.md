@@ -2,7 +2,7 @@
 
 Notes for working on `Pluggin-Software/chat`, checked out at
 `web/modules-added/Chat` (`estuaries_modules\Chat`, core requirement
-2.101.0). Read the main repo's `CLAUDE.md` first — this file only adds what
+2.102.0). Read the main repo's `CLAUDE.md` first — this file only adds what
 is specific to Chat.
 
 ## What Chat is
@@ -31,6 +31,8 @@ included, for a legal hold.
 - `Conversations.php` — creating rooms/DMs/groups, the side list,
   membership, the read position, leave/rejoin.
 - `Messages.php` — send, edit, delete, history, the change poll, threads.
+- `Online.php` — who's online (1.1.0): core's `Presence` narrowed to the
+  people I could message; see "Who's online" below.
 - `Presenter.php` — turns chat rows into JSON-ready arrays: names, opened
   bodies, rendered mentions.
 - `Sealer.php` — seals/opens bodies and files with `Secrets`; builds the
@@ -129,6 +131,47 @@ list. A failure backs off 3 → 6 → 12 → 30s and shows "Reconnecting…"; th
 first success resets it and, because the poll always asks from the newest
 id held, catches up. `Messages::changes()` caps what one answer returns
 (`MAX_CHANGES`); the client asks again for the rest.
+
+## Who's online (1.1.0)
+
+Built on core 2.102.0's `estuaries\Presence` (`docs/architecture/presence.md`
+in the main repo). **Chat stamps nobody**: core's bell poll calls
+`Presence::touch()` on every signed-in page every 30 s, well inside
+`Presence::WINDOW` (90 s), so `ajax_poll` and `ajax_bootstrap` only read.
+Both answer `online`, a list of `{id, name}` (by name) from
+`Online::people()`: `Presence::online_ids()` limited to **the candidates**
+— my live DM and group partners first, then the people the DM rule lets me
+message (`anyone`: every active account; `shared`: anyone who can read a
+room I can read and was not removed from it, the same rule as
+`Access::may_dm()` asked for everyone at once through
+`Access::readable_rooms()`), minus anyone blocked either way, capped at
+`Online::CANDIDATE_LIMIT` (50). A group partner the DM rule excludes is
+still a candidate: I already see them in that group. Hidden people and
+closed accounts are dropped by `online_ids()` itself.
+
+**The cost is fixed however many candidates there are**
+(`PresenceTest::testThePollCostsTheSameQueriesHoweverManyCandidates`):
+the rooms (two queries), partners, the rule's people, blocks, `online_ids`
+and the names — one query each, and none at all for the last two when
+nobody is a candidate or online. `Chat::online()` builds a new `Online` for
+each handler call (one request), whose memo lasts that request only.
+
+**Presence off** (core Settings `presence` = `off`): boot `presence_on`
+false, `online: []` everywhere, and the page shows none of it (no Online
+now, no dots, no menu item). **Appear offline**: the list's ⋯ menu item
+(`data-list-menu="presence"`, drawn only when presence is on, labeled from
+boot `me_hidden`) posts `ajax_presence_hidden` (`hidden` 0|1), which calls
+`Presence::set_hidden()` for me only and answers `{ok, hidden}`.
+
+In `chat.js`, `applyOnline(people)` takes each answer's `online` before the
+list is drawn: it fills `state.online`, redraws **Online now** (above
+Rooms, at most 8, hidden when empty; diffed by `data-online-user`, never
+rebuilt, each name a button through `startConversation()`, the same path
+as the + dialog) and calls `setDot()` on every `[data-presence-user]` name
+on the page — the DM list (a presented DM carries `partner_id`), the
+members panel and the new-message picker. `setDot()` keeps a `.chat-online`
+dot (screen-reader text "online") as the name's next sibling, never inside
+it, since the members panel and the picker read the name's `textContent`.
 
 ## Bells
 
@@ -269,7 +312,7 @@ what the upload limit reports never depend on the machine running it.
 `Tests/Support/ChatSchema.php` is the SQLite mirror of every install table
 plus the core tables Chat joins against (`core_pages`, `users`,
 `user_registry`, `user_roles_lu`, `CoreNotifications`(+`_lu`),
-`core_settings`) — **keep it in step with `assets/install/`**;
+`core_settings`, `core_presence`) — **keep it in step with `assets/install/`**;
 `Tests/PackageTest.php` enforces this both ways, plus that `module.json`
 and `config.php` agree on the version and nothing hardcodes
 `web/modules/Chat` (it only ever runs from `web/modules-added/`).
@@ -284,7 +327,9 @@ the box running it.
 
 **Every test file must pass alone, with no output.** Mid-test session
 state (`Guest::is_active()` starting a PHP session, `Settings::$cache`)
-leaks between tests that do not reset it; `ChatHarness`/`ChatParts`
+leaks between tests that do not reset it (so does `Presence`'s per-request
+memo of whether `core_presence` exists — `ChatHarness` calls
+`Presence::forget()` on the way in and out); `ChatHarness`/`ChatParts`
 already do, but a new test file still needs its own `setUp()`/`tearDown()`
 calling `setUpChat()`/`tearDownChat()` and `Settings::forget()`. Run each
 file alone before committing:
@@ -319,9 +364,10 @@ Core draws a module page through `process()` (`Core::run_module_class_process`),
 
 ## Core requirement
 
-`module.json`'s `"core": "2.101.0"` is load-bearing: Chat's own page is
+`module.json`'s `"core": "2.102.0"` is load-bearing: 1.1.0's who's online
+needs `estuaries\Presence` (2.102.0), and Chat's own page is
 created once on install through `Modules::ensure_page()` (`updates.php`'s
-`chat_1_0_0_1_create_page`), which that core version added. When it cannot
+`chat_1_0_0_1_create_page`), which core 2.101.0 added. When it cannot
 make the page (no `ensure_page()`, or no site loaded — a CLI run without
 `--host`) the function **throws**: `run_updates()` records any version
 whose function returned, whatever its log line said, while a throw is

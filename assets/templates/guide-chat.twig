@@ -2,7 +2,7 @@
    Chat::guide_html() (Concerns/Guide.php), mailed in the welcome email
    (inline styles, no classes it depends on) and shown on screen at
    {{ base_url }}/m~/guide. Every claim here is checked against the page as
-   it stands (1.0.0); update it when the page changes. #}
+   it stands (1.1.0); update it when the page changes. #}
 <p style="margin:0 0 12px;">
     Chat is at <a href="{{ base_url|e('html_attr') }}">{{ base_url|e }}</a>.
     The left column lists your rooms and direct messages; pick one to open
@@ -60,6 +60,18 @@
     The search box above the list finds messages by whole word, in every
     conversation you can read — searching "meet" will not find "meeting".
     Selecting a result opens that message where it was sent.
+</p>
+
+<h3 style="margin:24px 0 8px; font-size:16px;">Who's online</h3>
+<p style="margin:0 0 12px;">
+    A green dot beside a name means that person has had a page of this site
+    open in the last minute or two. <strong>Online now</strong>, above
+    Rooms, lists up to eight of the people you can message who are around;
+    select a name to open your direct message with them. To keep your own
+    dot off, choose <strong>Appear offline</strong> in the list header's
+    <strong>⋯</strong> menu (<strong>Appear online</strong> turns it back
+    on). Nobody you have blocked, or who has blocked you, sees whether you
+    are online. If your site has turned this off, none of it shows.
 </p>
 
 <h3 style="margin:24px 0 8px; font-size:16px;">Muting, leaving and blocking</h3>

@@ -323,29 +323,7 @@ final class Access
             return [];
         }
 
-        $ids = [];
-
-        // can_read() for every room at once: the rooms I was removed from in
-        // one query, not one was_removed() per room (the page polls this)
-        $admin   = $this->is_chat_admin();
-        $removed = [];
-        if (!$admin) {
-            foreach ($this->core->db->select(
-                'SELECT conversation_id FROM chat_members WHERE user_id = :u AND removed_at IS NOT NULL',
-                ['u' => $me]
-            ) ?: [] as $row) {
-                $removed[(int) $row['conversation_id']] = true;
-            }
-        }
-
-        foreach ($this->core->db->select(
-            "SELECT chat_conversations_id, read_roles FROM chat_conversations WHERE kind = 'room' AND deleted = 0"
-        ) ?: [] as $room) {
-            $id = (int) $room['chat_conversations_id'];
-            if ($admin || (!isset($removed[$id]) && $this->visible_by_roles((string) ($room['read_roles'] ?? '')))) {
-                $ids[] = $id;
-            }
-        }
+        $ids = array_keys($this->readable_rooms());
 
         foreach ($this->core->db->select(
             "SELECT c.chat_conversations_id AS id
@@ -358,6 +336,45 @@ final class Access
         }
 
         return array_values(array_unique($ids));
+    }
+
+    /**
+     * can_read() for every room at once, in two queries however many rooms
+     * there are (the page polls this): the rooms I was removed from, then
+     * every live room kept by its read roles.
+     *
+     * @return array<int,list<int>> room id => its read roles ([] = anyone signed in)
+     */
+    public function readable_rooms(): array
+    {
+        $me = $this->me();
+        if ($me === 0) {
+            return [];
+        }
+
+        $admin   = $this->is_chat_admin();
+        $removed = [];
+        if (!$admin) {
+            foreach ($this->core->db->select(
+                'SELECT conversation_id FROM chat_members WHERE user_id = :u AND removed_at IS NOT NULL',
+                ['u' => $me]
+            ) ?: [] as $row) {
+                $removed[(int) $row['conversation_id']] = true;
+            }
+        }
+
+        $rooms = [];
+        foreach ($this->core->db->select(
+            "SELECT chat_conversations_id, read_roles FROM chat_conversations WHERE kind = 'room' AND deleted = 0"
+        ) ?: [] as $room) {
+            $id    = (int) $room['chat_conversations_id'];
+            $roles = (string) ($room['read_roles'] ?? '');
+            if ($admin || (!isset($removed[$id]) && $this->visible_by_roles($roles))) {
+                $rooms[$id] = $this->parse_roles($roles);
+            }
+        }
+
+        return $rooms;
     }
 
     /** Empty roles means any signed-in user; otherwise the ordinary visible_to() rule. */

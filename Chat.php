@@ -12,6 +12,7 @@ use estuaries\Flood;
 use estuaries\Integrations;
 use estuaries\Modules;
 use estuaries\ModulesInterface;
+use estuaries\Presence;
 use estuaries\Search;
 use estuaries\Settings;
 use estuaries\Templater;
@@ -53,6 +54,7 @@ class Chat extends Modules implements ModulesInterface
         'ajax_rooms_table', 'ajax_room_save', 'ajax_settings_save', 'ajax_reports_table', 'ajax_mutes_table',
         'submit_export', 'submit_records_export', 'ajax_records_conversations', 'ajax_records_officer',
         'ajax_log_table', 'ajax_officers_table', 'ajax_past_officers_table',
+        'ajax_presence_hidden',
     ];
 
     /** Poll interval (core_settings chat_poll_seconds), seconds. */
@@ -319,14 +321,19 @@ class Chat extends Modules implements ModulesInterface
 
     /* ------------------------------------------------------------- reads */
 
-    /** The side list. */
+    /** The side list, and who among the people I could message is online. */
     public function ajax_bootstrap($get = [], $post = [])
     {
         if ($this->access()->me() < 1) {
             return $this->json_error(self::SIGNED_OUT, 401);
         }
 
-        return $this->json(['ok' => true, 'list' => $this->side_list(), 'server_time' => self::now()]);
+        return $this->json([
+            'ok'          => true,
+            'list'        => $this->side_list(),
+            'online'      => $this->online()->people(),
+            'server_time' => self::now(),
+        ]);
     }
 
     /**
@@ -407,7 +414,10 @@ class Chat extends Modules implements ModulesInterface
      * What changed since the last poll: in the open conversation (if any),
      * `messages` newer than after_id and `changed` ones the page already
      * holds; `more` when too much changed and the page should reopen the
-     * conversation instead; and the side list every time.
+     * conversation instead; and the side list every time, with `online`
+     * (Online::people(): the people I could message who are online now, by
+     * name, [] while presence is off — Chat stamps nobody here, the bell
+     * does).
      *
      * When thread_id names an open thread, two more queries answer `thread`
      * the same shape (`messages` / `changed` / `more`) for that thread's own
@@ -466,6 +476,8 @@ class Chat extends Modules implements ModulesInterface
         }
 
         $out['list'] = $this->side_list();
+        // reads only: the bell already stamps every page (Online)
+        $out['online'] = $this->online()->people();
 
         return $this->json($out);
     }
@@ -944,6 +956,26 @@ class Chat extends Modules implements ModulesInterface
         return $this->json(['ok' => true]);
     }
 
+    /**
+     * "Appear offline" (hidden 1) / "Appear online" (hidden 0), for me only —
+     * never anyone else, whatever else is posted. Answers what is now
+     * stored, so the list's menu can say the other one.
+     */
+    public function ajax_presence_hidden($get = [], $post = [])
+    {
+        $a = $this->access();
+        if ($a->me() < 1) {
+            return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        $hidden = (string) ($post['hidden'] ?? '') === '1';
+        if (!Presence::set_hidden($this->core, $a->me(), $hidden)) {
+            return $this->json_error("Your status couldn't be changed — try again", 503);
+        }
+
+        return $this->json(['ok' => true, 'hidden' => Presence::is_hidden($this->core, $a->me())]);
+    }
+
     /** Who I've blocked — for me only — so the page can offer to undo it. */
     public function ajax_blocked($get = [], $post = [])
     {
@@ -1291,8 +1323,9 @@ class Chat extends Modules implements ModulesInterface
         // the open conversation's name is drawn at once; chat.js fills in the rest
         $open = $open_id > 0 ? $this->readable($open_id) : null;
 
-        $index = (string) ($this->links['index'] ?? '/chat');
-        $boot  = [
+        $index  = (string) ($this->links['index'] ?? '/chat');
+        $online = $this->online();
+        $boot   = [
             'me'               => $a->me(),
             'poll_ms'          => $this->poll_seconds() * 1000,
             'open_id'          => $open_id,
@@ -1300,6 +1333,9 @@ class Chat extends Modules implements ModulesInterface
             'can_create_rooms' => $a->may_create_rooms(),
             'is_admin'         => $a->is_chat_admin(),
             'gifs_on'          => $this->gifs()->enabled(),
+            // Who's online: nothing of it shows while the site has it off
+            'presence_on'      => $online->enabled(),
+            'me_hidden'        => $online->me_hidden(),
             'max_upload_mb'    => $this->max_upload_mb(),
             // a refused Export… post, so the dialog opens again filled in
             'export_retry'     => $this->export_retry($open_id),
@@ -1315,6 +1351,8 @@ class Chat extends Modules implements ModulesInterface
             'boot'             => json_encode($boot, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT),
             'open_name'        => $open !== null ? $this->presenter()->conversation($open)['name'] : '',
             'can_create_rooms' => $boot['can_create_rooms'],
+            'presence_on'      => $boot['presence_on'],
+            'me_hidden'        => $boot['me_hidden'],
             // the Rooms screen with the room form open (rout_manage_rooms)
             'new_room_link'    => $this->manage_link('rooms') . '/new',
             'export_action'    => $open_id > 0 ? $this->conversation_link($open_id) : $index,
@@ -1590,6 +1628,16 @@ class Chat extends Modules implements ModulesInterface
     private function access(): Access
     {
         return $this->part('access', fn() => new Access($this->core, (array) ($this->module_config['roles'] ?? [])));
+    }
+
+    /**
+     * A new Online for each handler call — one request in production — so
+     * its own memo (the candidates, who is online) lasts exactly one
+     * request and never outlives it, even on an instance a test reuses.
+     */
+    private function online(): Online
+    {
+        return new Online($this->core, $this->access());
     }
 
     private function sealer(): Sealer

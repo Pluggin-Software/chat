@@ -20,6 +20,9 @@
                         <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
                     </button>
                     <ul class="chat-list-menu-items" role="menu" hidden>
+                        {% if presence_on %}
+                            <li role="none"><button type="button" role="menuitem" data-list-menu="presence">{{ me_hidden ? 'Appear online' : 'Appear offline' }}</button></li>
+                        {% endif %}
                         <li role="none"><button type="button" role="menuitem" data-list-menu="blocked">Blocked people</button></li>
                         <li role="none"><a role="menuitem" href="{{ guide_link }}">Help</a></li>
                     </ul>
@@ -37,6 +40,11 @@
 
         <nav class="chat-list-body">
             <div class="chat-list-sections" data-list-sections>
+                <div class="chat-online-now" data-online-now hidden>
+                    <h2 class="chat-list-heading">Online now</h2>
+                    <ul class="chat-list-items" data-list="online"></ul>
+                </div>
+
                 <h2 class="chat-list-heading">Rooms</h2>
                 <ul class="chat-list-items" data-list="rooms"></ul>
                 <p class="chat-list-empty" data-empty="rooms" hidden>No rooms yet.</p>

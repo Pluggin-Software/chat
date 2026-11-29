@@ -5,6 +5,7 @@ namespace estuaries_modules\Chat\Tests\Support;
 
 use estuaries\Core;
 use estuaries\Integrations;
+use estuaries\Presence;
 use estuaries\Secrets;
 use estuaries_modules\Chat\Chat;
 use ReflectionClass;
@@ -35,6 +36,9 @@ trait ChatHarness
     protected function setUpChat(int $me = 42, array $roles = [3]): void
     {
         Secrets::reset();
+        // Presence memoizes whether core_presence exists (and who it has
+        // stamped) for the request; every test is a new database
+        Presence::forget();
         // Integrations::secret() caches the declarations it read from this
         // test's scratch app_root (none); never let that outlive the test
         Integrations::reset();
@@ -102,6 +106,7 @@ trait ChatHarness
 
         Secrets::reset();
         Integrations::reset();
+        Presence::forget();
 
         if (isset($this->scratch) && is_dir($this->scratch)) {
             self::removeScratch($this->scratch);

@@ -348,6 +348,9 @@ final class EndpointsTest extends TestCase
 
             return $_SESSION['db_hits'] - $before;
         };
+        // the first read of core Settings (who's online asks whether presence
+        // is on) is paid once a request, not once a poll
+        $count();
         $one = $count();
 
         foreach (['B', 'C', 'D', 'E'] as $name) {

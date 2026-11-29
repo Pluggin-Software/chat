@@ -80,7 +80,14 @@ function chatStart($) {
         threadSince: '',
         threadOldest: 0,
         threadHasEarlier: false,
-        threadLoadingEarlier: false
+        threadLoadingEarlier: false,
+
+        // Who's online: off for good when the site has presence off
+        // (boot.presence_on). online holds the ids the last answer named,
+        // onlineMeHidden whether I chose "Appear offline".
+        presenceOn: !!boot.presence_on,
+        online: {},
+        onlineMeHidden: !!boot.me_hidden
     };
 
     // the last message object drawn for each id, so Edit can put the real
@@ -94,6 +101,9 @@ function chatStart($) {
         directs: root.querySelector('[data-list="directs"]'),
         browse: root.querySelector('[data-list="browse"]'),
         roomsEmpty: root.querySelector('[data-empty="rooms"]'),
+        onlineNow: root.querySelector('[data-online-now]'),
+        onlineList: root.querySelector('[data-list="online"]'),
+        presenceItem: root.querySelector('[data-list-menu="presence"]'),
         directsEmpty: root.querySelector('[data-empty="directs"]'),
         moreRooms: root.querySelector('.chat-more-rooms'),
         title: root.querySelector('.chat-title'),
@@ -245,6 +255,8 @@ function chatStart($) {
         })
             .done(function (r) {
                 recovered();
+                // before the list, so its dots are drawn from this answer
+                applyOnline(r.online);
                 if (r.list) {
                     renderList(r.list);
                 }
@@ -365,6 +377,10 @@ function chatStart($) {
         name.className = 'chat-list-name';
         name.textContent = c.name || 'Conversation';
         a.appendChild(name);
+        if (c.kind === 'dm' && c.partner_id) {
+            name.setAttribute('data-presence-user', String(c.partner_id));
+            setDot(name);
+        }
 
         if (c.muted) {
             var m = document.createElement('i');
@@ -2753,6 +2769,10 @@ function chatStart($) {
             var name = document.createElement('span');
             name.textContent = m.name;
             li.appendChild(name);
+            if (m.user_id !== boot.me) {
+                name.setAttribute('data-presence-user', String(m.user_id));
+                setDot(name);
+            }
             if (m.user_id !== boot.me && m.removable !== false) {
                 var btn = document.createElement('button');
                 btn.type = 'button';
@@ -2890,7 +2910,9 @@ function chatStart($) {
                 b.className = 'chat-start-match';
                 b.setAttribute('data-person', String(p.id));
                 b.textContent = p.name;
+                b.setAttribute('data-presence-user', String(p.id));
                 li.appendChild(b);
+                setDot(b);
                 items.appendChild(li);
                 shown++;
             });
@@ -2959,11 +2981,9 @@ function chatStart($) {
             return;
         }
         el.go.disabled = true;
-        call('ajax_start', {user_ids: picked.map(function (p) { return p.uid; })})
-            .done(function (r) {
+        startConversation(picked.map(function (p) { return p.uid; }))
+            .done(function () {
                 el.dialog.hidden = true;
-                renderList(r.list || []);
-                openConversation(r.conversation_id, false);
             })
             .fail(function (xhr) {
                 el.go.disabled = false;
@@ -2974,6 +2994,159 @@ function chatStart($) {
                 el.dialogNote.textContent = refusal(xhr, "That conversation couldn't be started — try again");
             });
     }
+
+    /**
+     * The one way a DM or group is started (or an existing DM opened): the
+     * + dialog and an Online now name both come here.
+     */
+    function startConversation(uids) {
+        return call('ajax_start', {user_ids: uids})
+            .done(function (r) {
+                renderList(r.list || []);
+                openConversation(r.conversation_id, false);
+            });
+    }
+
+    /* ------------------------------------------------- who's online -- */
+
+    var ONLINE_SHOWN = 8;
+
+    /**
+     * Takes the server's `online` (people, by name) and redraws everything
+     * that shows it: the Online now section, diffed rather than rebuilt so
+     * a name being pressed is never pulled out from under the pointer, and
+     * every green dot already on the page.
+     */
+    function applyOnline(people) {
+        if (!state.presenceOn) {
+            people = [];
+        }
+        people = Array.isArray(people) ? people : [];
+        var online = {};
+        people.forEach(function (p) {
+            online[p.id] = true;
+        });
+        state.online = online;
+        renderOnlineNow(people.slice(0, ONLINE_SHOWN));
+        Array.prototype.forEach.call(root.querySelectorAll('[data-presence-user]'), setDot);
+    }
+
+    function renderOnlineNow(people) {
+        var have = {};
+        Array.prototype.forEach.call(el.onlineList.children, function (li) {
+            have[li.getAttribute('data-online-user')] = li;
+        });
+        var keep = {};
+        people.forEach(function (p, i) {
+            var key = String(p.id);
+            keep[key] = true;
+            var li = have[key];
+            if (!li) {
+                li = document.createElement('li');
+                li.setAttribute('data-online-user', key);
+                var b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'chat-list-link chat-online-person';
+                b.setAttribute('data-online-user', key);
+                var dot = document.createElement('span');
+                dot.className = 'chat-online';
+                var sr = document.createElement('span');
+                sr.className = 'chat-sr';
+                sr.textContent = 'online';
+                dot.appendChild(sr);
+                b.appendChild(dot);
+                var name = document.createElement('span');
+                name.className = 'chat-list-name';
+                b.appendChild(name);
+                li.appendChild(b);
+            }
+            var label = li.querySelector('.chat-list-name');
+            if (label.textContent !== p.name) {
+                label.textContent = p.name;
+            }
+            li.querySelector('button').setAttribute('title', 'Message ' + p.name);
+            if (el.onlineList.children[i] !== li) {
+                el.onlineList.insertBefore(li, el.onlineList.children[i] || null);
+            }
+        });
+        Object.keys(have).forEach(function (key) {
+            if (!keep[key]) {
+                have[key].remove();
+            }
+        });
+        el.onlineNow.hidden = people.length === 0;
+    }
+
+    /**
+     * The green dot right after anchor (a name), there while the person it
+     * names (data-presence-user) is online: added or removed, never redrawn.
+     */
+    function setDot(anchor) {
+        var uid = parseInt(anchor.getAttribute('data-presence-user'), 10);
+        var next = anchor.nextElementSibling;
+        var has = !!(next && next.classList.contains('chat-online'));
+        var on = !!state.online[uid];
+        if (on && !has) {
+            var dot = document.createElement('span');
+            dot.className = 'chat-online';
+            var sr = document.createElement('span');
+            sr.className = 'chat-sr';
+            sr.textContent = 'online';
+            dot.appendChild(sr);
+            anchor.after(dot);
+        } else if (!on && has) {
+            next.remove();
+        }
+    }
+
+    el.onlineList.addEventListener('click', function (e) {
+        var b = e.target.closest('button[data-online-user]');
+        if (!b) {
+            return;
+        }
+        var uid = parseInt(b.getAttribute('data-online-user'), 10);
+        b.disabled = true;
+        startConversation([uid])
+            .fail(function (xhr) {
+                if (xhr.status === 401) {
+                    signedOut();
+                    return;
+                }
+                setStatus(refusal(xhr, "That conversation couldn't be started — try again"));
+                setTimeout(function () { setStatus(''); }, 4000);
+            })
+            .always(function () {
+                b.disabled = false;
+            });
+    });
+
+    function setPresenceLabel() {
+        if (el.presenceItem) {
+            el.presenceItem.textContent = state.onlineMeHidden ? 'Appear online' : 'Appear offline';
+        }
+    }
+
+    /** "Appear offline" / "Appear online": for me only, everywhere on the site. */
+    function togglePresenceHidden() {
+        var hide = !state.onlineMeHidden;
+        call('ajax_presence_hidden', {hidden: hide ? '1' : '0'})
+            .done(function (r) {
+                state.onlineMeHidden = !!r.hidden;
+                setPresenceLabel();
+                setStatus(state.onlineMeHidden ? 'You appear offline.' : 'You appear online.');
+                setTimeout(function () { setStatus(''); }, 4000);
+            })
+            .fail(function (xhr) {
+                if (xhr.status === 401) {
+                    signedOut();
+                    return;
+                }
+                setStatus(refusal(xhr, "Your status couldn't be changed — try again"));
+                setTimeout(function () { setStatus(''); }, 4000);
+            });
+    }
+
+    setPresenceLabel();
 
     /* -------------------------------------------- blocked people ---- */
 
@@ -2999,6 +3172,8 @@ function chatStart($) {
         el.listMenuBtn.setAttribute('aria-expanded', 'false');
         if (item.getAttribute('data-list-menu') === 'blocked') {
             openBlockedDialog();
+        } else if (item.getAttribute('data-list-menu') === 'presence') {
+            togglePresenceHidden();
         }
     });
 
@@ -3087,6 +3262,7 @@ function chatStart($) {
 
     call('ajax_bootstrap', {})
         .done(function (r) {
+            applyOnline(r.online);
             renderList(r.list || []);
             if (boot.open_id > 0) {
                 openConversation(boot.open_id, true, boot.open_message_id || 0);

@@ -225,12 +225,15 @@ final class Presenter
      */
     public function conversation(array $row, ?array $others = null): array
     {
-        $id   = (int) ($row['chat_conversations_id'] ?? 0);
-        $kind = (string) ($row['kind'] ?? '');
-        $name = (string) ($row['name'] ?? '');
+        $id      = (int) ($row['chat_conversations_id'] ?? 0);
+        $kind    = (string) ($row['kind'] ?? '');
+        $name    = (string) ($row['name'] ?? '');
+        $partner = 0;
 
         if ($kind !== 'room' && $name === '') {
             $others ??= $this->other_member_ids($id, $kind === 'dm');
+            // a DM's other person, so the list can show whether they are online
+            $partner = $kind === 'dm' ? (int) ($others[0] ?? 0) : 0;
             $names  = $this->names($others);
             $list   = [];
             foreach ($others as $other) {
@@ -248,6 +251,7 @@ final class Presenter
             'archived'        => ($row['archived_at'] ?? null) !== null,
             'muted'           => (bool) ($row['muted'] ?? false),
             'last_message_id' => (int) ($row['last_message_id'] ?? 0),
+            'partner_id'      => $partner,
         ];
     }
 

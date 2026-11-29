@@ -25,6 +25,7 @@
     --chat-mention: #fff3d6;
     --chat-mention-ink: #5a3e00;
     --chat-danger: #9c2f24;
+    --chat-online: #2e8540;
     --chat-radius: 10px;
 
     display: grid;
@@ -286,6 +287,53 @@
     height: 9px;
     border-radius: 50%;
     background: var(--chat-primary);
+}
+
+/* ---------- who's online (1.1.0) ---------- */
+
+/* the green dot beside an online person; its text ("online") is for screen readers */
+.chat-online {
+    flex: none;
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--chat-online);
+    box-shadow: 0 0 0 2px var(--chat-ground);
+}
+
+/* an Online now name is a button that opens the DM: drawn like a list link */
+.chat-online-person {
+    width: 100%;
+    border: 0;
+    background: none;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.chat-online-person:disabled {
+    cursor: progress;
+    opacity: 0.7;
+}
+
+.chat-members-row > .chat-online {
+    margin-right: auto;
+}
+
+.chat-start-matches li {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.chat-start-matches li > .chat-start-match {
+    flex: 1;
+    min-width: 0;
+}
+
+.chat-start-matches li > .chat-online {
+    margin-right: 10px;
 }
 
 .chat-list-empty,

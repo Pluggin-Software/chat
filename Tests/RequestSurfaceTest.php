@@ -30,7 +30,7 @@ final class RequestSurfaceTest extends TestCase
     private const TABLES = [
         'chat_conversations', 'chat_members', 'chat_messages', 'chat_tokens', 'chat_mentions',
         'chat_reactions', 'chat_attachments', 'chat_blocks', 'chat_mutes', 'chat_reports',
-        'chat_export_log', 'chat_records_officers', 'core_flood', 'core_settings',
+        'chat_export_log', 'chat_records_officers', 'core_flood', 'core_settings', 'core_presence',
     ];
 
     protected function setUp(): void

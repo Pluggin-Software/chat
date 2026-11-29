@@ -272,6 +272,16 @@ final class ChatSchema
                 date_created TEXT NOT NULL DEFAULT \'\'
             )',
 
+            // Mirrors web/core/assets/install/core_presence.sql: who the bell
+            // has seen lately (estuaries\Presence, core 2.102.0), which the
+            // poll's `online` reads (PresenceTest).
+            'CREATE TABLE core_presence (
+                user_id INTEGER NOT NULL PRIMARY KEY,
+                last_seen TEXT NOT NULL,
+                hidden INTEGER NOT NULL DEFAULT 0
+            )',
+            'CREATE INDEX last_seen ON core_presence (last_seen)',
+
             // Mirrors web/core/assets/install/core_flood.sql, for a test that
             // drives estuaries\Flood over the real DB rather than MemoryFlood.
             'CREATE TABLE core_flood (
