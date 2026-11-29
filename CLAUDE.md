@@ -12,8 +12,7 @@ Rooms, direct messages and small groups for any Estuaries site: one page
 real-time server. Message bodies and attachment original names are sealed
 with the server's own `secrets.key`, never written in the clear. A Records
 Officer (a table, not a role) can export any conversation, direct messages
-included, for a legal hold. 1.0.0 is unreleased: it has never been
-installed on any site.
+included, for a legal hold. 
 
 ## Files and classes
 
@@ -298,7 +297,7 @@ done
 
 ## `chat.js` structure
 
-One IIFE, no framework, `'use strict'`; everything the server sends is put
+**Core prints module scripts in `<head>`**, before the page body exists, so `chat.js` and `manage.js` each start from a named function run on `DOMContentLoaded` (or at once if the page has loaded); a script that looks for its page as it loads finds nothing and quits — 1.0.0 shipped that way (`ScriptStartTest`). No framework, `'use strict'`; everything the server sends is put
 on the page with `textContent`/`createTextNode`, never `innerHTML`. `state`
 holds `gen` (bumped on every open/close of the main conversation) and
 `threadGen` (the same, for the thread pane): an AJAX answer that arrives
@@ -314,6 +313,10 @@ in both places at once. There is no JS test runner here: after editing
 then run `node --check web/modules-added/Chat/assets/js/chat.js` on the
 host (syntax only, not undeclared identifiers).
 
+## The page
+
+Core draws a module page through `process()` (`Core::run_module_class_process`), never `rout_index()` directly; `Chat::process()` hands over to `view()`. 1.0.0's `process()` was the scaffold stub returning `''`, which left `/chat` blank (`PageRenderTest::testCoreDrawsThePageThroughProcess`).
+
 ## Core requirement
 
 `module.json`'s `"core": "2.101.0"` is load-bearing: Chat's own page is
@@ -326,12 +329,9 @@ shown in red and leaves 1.0.0.1 unrecorded. Fix the cause, then run it
 again with Run Updates on the site or
 `bin/estuaries migrate --host=H` (`UpdatesTest`).
 
-## Unreleased
+## Schema changes
 
-Chat 1.0.0 has never been installed anywhere — no site carries its tables
-or a `core_modules` row. Until it ships, **install SQL is the only schema**:
-a schema change is made directly in `assets/install/*.sql` (and
-`ChatSchema`), never as a migration in `updates.php`, because a migration
-would `ALTER` a column the fresh install already creates. **From 1.0.1 on,
-every column change gets a migration** like any other module (the root
-`CLAUDE.md`'s self-installing schema rules apply in full from then on).
+Chat is installed (1.0.0 on DDEV, 2026-11-28), so **every column change
+now gets a migration** in `updates.php` alongside the install SQL and
+`ChatSchema`, like any other module (the root `CLAUDE.md`'s
+self-installing schema rules apply in full).

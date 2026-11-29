@@ -15,7 +15,8 @@
  * 3 -> 6 -> 12 -> 30 s and says "Reconnecting…"; the first success resets it
  * and, because the poll asks from the newest id held, catches up.
  */
-(function ($) {
+// Core loads module scripts in <head>: wait for the page before looking for it.
+function chatStart($) {
     'use strict';
 
     var root = document.querySelector('.chat[data-chat]');
@@ -3102,4 +3103,9 @@
         .always(function () {
             schedule(delay());
         });
-})(window.jQuery);
+}
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', function () { chatStart(window.jQuery); });
+} else {
+    chatStart(window.jQuery);
+}

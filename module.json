@@ -3,7 +3,7 @@
   "title": "Chat",
   "description": "Rooms, direct messages and small groups for your site, with search, attachments, reactions and threads. Message text is stored encrypted.",
   "author": "Kevin Bruce",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "core": "2.101.0",
   "requires": []
 }

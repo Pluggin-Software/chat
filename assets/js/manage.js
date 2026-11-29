@@ -22,7 +22,8 @@
  * second `action` (it is the framework's: ajax_report_handle takes
  * `decision`).
  */
-(function () {
+// Core loads module scripts in <head>: wait for the page before looking for it.
+function chatManageStart() {
     'use strict';
 
     var root = document.querySelector('[data-chat-manage]');
@@ -246,4 +247,9 @@
             showError(null, (answer && answer.message) || 'That did not work. Try again.');
         });
     });
-}());
+}
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', chatManageStart);
+} else {
+    chatManageStart();
+}

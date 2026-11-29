@@ -111,9 +111,13 @@ class Chat extends Modules implements ModulesInterface
         $this->loader();
     }
 
+    /**
+     * Core draws the page through here (Core::run_module_class_process), so it
+     * hands over to view(), which maps the segments after m~ onto rout_ methods.
+     */
     public function process($get = [], $post = [])
     {
-        return '';
+        return $this->view(null, $get, $post);
     }
 
     public function add($get = [], $post = [])

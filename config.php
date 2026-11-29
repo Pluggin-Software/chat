@@ -3,7 +3,7 @@ declare(strict_types=0);
 
 $config = [
     'module_machine_name' => 'es_chat',
-    'version_number'      => '1.0.0',
+    'version_number'      => '1.0.1',
     // templates render with Twig autoescape on (Templater::declares_autoescape())
     'autoescape'          => true,
     'module_name'         => 'Chat',

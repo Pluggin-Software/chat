@@ -123,6 +123,20 @@ final class PageRenderTest extends TestCase
         $this->assertStringNotContainsString('Board secrets', $html);
     }
 
+    /**
+     * Core draws a module's page through process() (Core::run_module_class_process),
+     * never rout_index() directly; a process() that returned '' left /chat blank.
+     */
+    public function testCoreDrawsThePageThroughProcess(): void
+    {
+        $this->chat->url_array = [];
+
+        $html = (string) $this->chat->process([], []);
+
+        $this->assertStringContainsString('id="chat-boot"', $html);
+        $this->assertStringContainsString('class="chat-compose"', $html);
+    }
+
     public function testThePageCarriesItsCsrfToken(): void
     {
         $html = $this->chat->rout_index([], []);
