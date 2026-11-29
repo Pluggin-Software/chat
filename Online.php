@@ -15,22 +15,25 @@ use estuaries\Settings;
  * 30 seconds, well inside Presence::WINDOW, so the 3-second chat poll only
  * reads.
  *
- * The candidates are my DM and group partners, then the people the DM rule
- * lets me message (everyone signed in for `anyone`, people who can read a
- * room I can read for `shared` — Access::may_dm()'s rule, asked for
- * everyone at once), minus anyone blocked either way, capped at
- * CANDIDATE_LIMIT with partners first. A group partner the DM rule would
- * not let me start a conversation with is still listed: I can already see
- * them in that group.
+ * It starts from who is online now (Presence::online_ids(), small in
+ * practice, however many accounts the site has) and keeps only the people
+ * I may see: my live DM and group partners, or anyone the DM rule lets me
+ * message (everyone for `anyone`; for `shared`, people who can read a room
+ * I can read — Access::may_dm()'s rule, asked for the whole online set at
+ * once), never anyone blocked either way, never me. Capped at
+ * CANDIDATE_LIMIT after that filtering, partners first. A group partner
+ * the DM rule would not let me start a conversation with is still listed:
+ * I already see them in that group.
  *
- * Its cost is fixed however many candidates there are (the poll asks every
- * few seconds): Access::readable_rooms() (two queries), the partners, the
- * rule's people, the blocks, then Presence::online_ids() over the lot and
- * the names of whoever is online — one query each. Memoized per request.
+ * Its cost is fixed however many accounts or online people there are (the
+ * poll asks every few seconds): online_ids, blocks, partners,
+ * Access::readable_rooms() (two queries) and the room sharers among the
+ * online, then the names — one query each, fewer when nobody is online.
+ * Memoized per request.
  */
 final class Online
 {
-    /** The most people one poll asks Presence about. */
+    /** The most people one answer lists. */
     public const CANDIDATE_LIMIT = 50;
 
     private Core $core;
@@ -61,8 +64,8 @@ final class Online
     }
 
     /**
-     * The candidates who are online now, by name: [] when presence is off,
-     * nobody is signed in, or nobody is online.
+     * The people online now whom I may see, by name: [] when presence is
+     * off, nobody is signed in, or nobody I may see is online.
      *
      * @return list<array{id:int,name:string}>
      */
@@ -75,7 +78,7 @@ final class Online
             return $this->people = [];
         }
 
-        $ids = Presence::online_ids($this->core, $this->candidates());
+        $ids = $this->visible_online_ids();
         if ($ids === []) {
             return $this->people = [];
         }
@@ -91,11 +94,15 @@ final class Online
     }
 
     /**
-     * Whom I could see presence for, partners first, capped.
+     * Everyone online now (Presence::online_ids(), hidden people and closed
+     * accounts already gone), kept only when I may see them — a live DM or
+     * group partner, or someone the DM rule lets me message — and neither
+     * of us has blocked the other; capped at CANDIDATE_LIMIT after that,
+     * partners first.
      *
      * @return list<int>
      */
-    public function candidates(): array
+    public function visible_online_ids(): array
     {
         if ($this->candidates !== null) {
             return $this->candidates;
@@ -106,26 +113,38 @@ final class Online
             return $this->candidates = [];
         }
 
-        $blocked = $this->blocked_either_way($me);
-        // the rule's list is read past the cap by however many of it could be dropped
-        $partners = $this->partners($me);
-        $limit    = self::CANDIDATE_LIMIT + count($blocked) + count($partners);
-        $ruled    = Settings::get($this->core, 'chat_dm_rule') === 'anyone'
-            ? $this->everyone($me, $limit)
-            : $this->room_sharers($me, $limit);
+        $online = array_values(array_filter(
+            Presence::online_ids($this->core),
+            static fn(int $id): bool => $id !== $me
+        ));
+        if ($online === []) {
+            return $this->candidates = [];
+        }
 
-        $out = [];
-        foreach (array_merge($partners, $ruled) as $id) {
-            if ($id === $me || isset($blocked[$id]) || isset($out[$id])) {
-                continue;
-            }
-            $out[$id] = $id;
-            if (count($out) >= self::CANDIDATE_LIMIT) {
-                break;
+        $blocked  = $this->blocked_either_way($me);
+        $online   = array_values(array_filter($online, static fn(int $id): bool => !isset($blocked[$id])));
+        if ($online === []) {
+            return $this->candidates = [];
+        }
+
+        $partners = array_flip($this->partners($me));
+        $ruled    = Settings::get($this->core, 'chat_dm_rule') === 'anyone'
+            ? array_flip($online)
+            // the whole online set, partners too: the query is asked the same
+            // way every time, so its cost never depends on who is a partner
+            : array_flip($this->room_sharers($me, $online));
+
+        $first = [];
+        $rest  = [];
+        foreach ($online as $id) {
+            if (isset($partners[$id])) {
+                $first[] = $id;
+            } elseif (isset($ruled[$id])) {
+                $rest[] = $id;
             }
         }
 
-        return $this->candidates = array_values($out);
+        return $this->candidates = array_slice(array_merge($first, $rest), 0, self::CANDIDATE_LIMIT);
     }
 
     /** @return array<int,true> everyone I blocked or who blocked me */
@@ -163,21 +182,9 @@ final class Online
         return array_map(static fn(array $r): int => (int) $r['user_id'], $rows);
     }
 
-    /** @return list<int> the `anyone` rule: every active account but mine */
-    private function everyone(int $me, int $limit): array
-    {
-        $rows = $this->core->db->select(
-            'SELECT user_id FROM user_registry
-             WHERE active = 1 AND deleted = 0 AND user_id != :me
-             ORDER BY user_id LIMIT ' . (int) $limit,
-            ['me' => $me]
-        ) ?: [];
-
-        return array_map(static fn(array $r): int => (int) $r['user_id'], $rows);
-    }
-
     /**
-     * The `shared` rule for everyone at once: an active account that can
+     * The `shared` rule for a set of people at once ($among, the online
+     * ones): an active account that can
      * read some room I can read and was never removed from it — an open
      * room by anyone, a role room by a holder of one of its roles (or a
      * Super User, whom is_allowed() lets through any list). The same answer
@@ -185,14 +192,24 @@ final class Online
      *
      * @return list<int>
      */
-    private function room_sharers(int $me, int $limit): array
+    private function room_sharers(int $me, array $among): array
     {
+        if ($among === []) {
+            return [];
+        }
         $rooms = $this->access->readable_rooms();
         if ($rooms === []) {
             return [];
         }
 
-        $params   = ['me' => $me];
+        $params = ['me' => $me];
+        $people = [];
+        foreach (array_values($among) as $i => $id) {
+            $people[] = ':u' . $i;
+            $params['u' . $i] = (int) $id;
+        }
+
+        $in       = [];
         $in       = [];
         $open     = [];
         $by_roles = [];
@@ -232,11 +249,12 @@ final class Online
              FROM user_registry r
              JOIN chat_conversations c ON c.chat_conversations_id IN (' . implode(', ', $in) . ')
              WHERE r.active = 1 AND r.deleted = 0 AND r.user_id != :me
+               AND r.user_id IN (' . implode(', ', $people) . ')
                AND NOT EXISTS (SELECT 1 FROM chat_members x
                                WHERE x.conversation_id = c.chat_conversations_id
                                  AND x.user_id = r.user_id AND x.removed_at IS NOT NULL)
                AND (' . implode(' OR ', $reads) . ')
-             ORDER BY r.user_id LIMIT ' . (int) $limit,
+             ORDER BY r.user_id',
             $params
         ) ?: [];
 

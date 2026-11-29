@@ -139,22 +139,28 @@ in the main repo). **Chat stamps nobody**: core's bell poll calls
 `Presence::touch()` on every signed-in page every 30 s, well inside
 `Presence::WINDOW` (90 s), so `ajax_poll` and `ajax_bootstrap` only read.
 Both answer `online`, a list of `{id, name}` (by name) from
-`Online::people()`: `Presence::online_ids()` limited to **the candidates**
-— my live DM and group partners first, then the people the DM rule lets me
-message (`anyone`: every active account; `shared`: anyone who can read a
-room I can read and was not removed from it, the same rule as
-`Access::may_dm()` asked for everyone at once through
-`Access::readable_rooms()`), minus anyone blocked either way, capped at
-`Online::CANDIDATE_LIMIT` (50). A group partner the DM rule excludes is
-still a candidate: I already see them in that group. Hidden people and
-closed accounts are dropped by `online_ids()` itself.
+`Online::people()`. **It starts from who is online**, not from a candidate
+list: `Presence::online_ids()` with no `$among` (hidden people and closed
+accounts already dropped — a small set however many accounts the site
+has), then `Online::visible_online_ids()` keeps only the people I may see —
+my live DM and group partners, or anyone the DM rule lets me message
+(`anyone`: all of them; `shared`: those who can read a room I can read and
+were not removed from it, `Access::may_dm()`'s rule asked for the whole
+online set in one query through `Access::readable_rooms()`) — drops anyone
+blocked either way and me, and only then caps at `Online::CANDIDATE_LIMIT`
+(50), partners first. (1.1.0's first cut capped the candidates *before*
+asking who was online, which on a site with more than 50 accounts hid
+everyone past the 50 lowest ids — `testAnOnlinePersonWithAHighIdShowsOnABigSite`.)
+A group partner the DM rule excludes is still listed: I already see them in
+that group.
 
-**The cost is fixed however many candidates there are**
-(`PresenceTest::testThePollCostsTheSameQueriesHoweverManyCandidates`):
-the rooms (two queries), partners, the rule's people, blocks, `online_ids`
-and the names — one query each, and none at all for the last two when
-nobody is a candidate or online. `Chat::online()` builds a new `Online` for
-each handler call (one request), whose memo lasts that request only.
+**The cost is fixed however many accounts or online people there are**
+(`PresenceTest::testThePollCostsTheSameQueriesHoweverManyCandidates`, with
+hundreds of accounts in it): online_ids, blocks, partners, the rooms (two
+queries), the room sharers among the online, and the names — one query
+each, and fewer only when nobody is online at all. `Chat::online()` builds
+a new `Online` for each handler call (one request), whose memo lasts that
+request only.
 
 **Presence off** (core Settings `presence` = `off`): boot `presence_on`
 false, `online: []` everywhere, and the page shows none of it (no Online

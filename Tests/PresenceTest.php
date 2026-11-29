@@ -242,6 +242,46 @@ final class PresenceTest extends TestCase
         $this->assertContains($partner, $ids);
     }
 
+    /**
+     * On a site with far more accounts than the cap, the people online are
+     * found from who is online, not from the first accounts by id: a
+     * high-numbered person who shares a room still shows, under either DM rule.
+     */
+    public function testAnOnlinePersonWithAHighIdShowsOnABigSite(): void
+    {
+        $this->room('Staff', (string) self::STAFF);
+        for ($id = 100; $id < 100 + Online::CANDIDATE_LIMIT * 3; $id++) {
+            $this->user($id, 'Person', (string) $id);
+            $this->grant($id, self::STAFF);
+        }
+        $high = 100 + Online::CANDIDATE_LIMIT * 3 - 1;
+        $this->seen($high);
+        $this->seen(101);
+
+        $this->assertSame([101, $high], $this->onlineIds($this->call('ajax_poll', ['conversation_id' => 0])));
+
+        $this->anyoneMayDm();
+        $this->assertSame([101, $high], $this->onlineIds($this->call('ajax_poll', ['conversation_id' => 0])));
+    }
+
+    public function testTheCapAppliesAfterFiltering(): void
+    {
+        $this->room('Staff', (string) self::STAFF);
+        // 60 online outsiders (no room in common), then 55 online colleagues
+        for ($id = 100; $id < 160; $id++) {
+            $this->user($id, 'Outsider', (string) $id);
+            $this->seen($id);
+        }
+        for ($id = 200; $id < 255; $id++) {
+            $this->staff($id, 'Colleague', (string) $id);
+        }
+
+        $ids = $this->onlineIds($this->call('ajax_poll', ['conversation_id' => 0]));
+
+        $this->assertCount(Online::CANDIDATE_LIMIT, $ids);
+        $this->assertSame([], array_values(array_filter($ids, static fn(int $id): bool => $id < 200)));
+    }
+
     public function testChatStampsNobodyItself(): void
     {
         $this->room();
@@ -272,12 +312,18 @@ final class PresenceTest extends TestCase
         for ($id = 50; $id < 70; $id++) {
             $this->staff($id, 'Person' . $id);
         }
+        // a big site: far more accounts than the cap, most of them not online
+        for ($id = 300; $id < 300 + Online::CANDIDATE_LIMIT * 4; $id++) {
+            $this->user($id, 'Offline', (string) $id);
+            $this->grant($id, self::STAFF);
+        }
+        $this->seen(300 + Online::CANDIDATE_LIMIT * 4 - 1);
         $this->call('ajax_start', ['user_ids' => [50]]);
         $this->call('ajax_start', ['user_ids' => [51, 52, 53]]);
         $this->block(42, 60);
 
         $this->assertSame($one, $count());
-        $this->assertCount(20, $this->onlineIds($this->call('ajax_poll', ['conversation_id' => 0])));
+        $this->assertCount(21, $this->onlineIds($this->call('ajax_poll', ['conversation_id' => 0])));
     }
 
     /* ---------------------------------------------------- presence is off */
