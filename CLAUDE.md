@@ -148,16 +148,20 @@ my live DM and group partners, or anyone the DM rule lets me message
 were not removed from it, `Access::may_dm()`'s rule asked for the whole
 online set in one query through `Access::readable_rooms()`) — drops anyone
 blocked either way and me, and only then caps at `Online::CANDIDATE_LIMIT`
-(50), partners first. (1.1.0's first cut capped the candidates *before*
+(50), cut in a stable order — partners, then newest `last_seen`, then user
+id — so the same people stay listed poll to poll. Each entry is
+`{id, name, can_dm}`: `can_dm` is the DM rule's answer, and **Online now
+lists only `can_dm` people** (`testEveryOnlineNowEntryCanBeStarted`), since
+clicking a name opens a DM through `ajax_start`. (1.1.0's first cut capped the candidates *before*
 asking who was online, which on a site with more than 50 accounts hid
 everyone past the 50 lowest ids — `testAnOnlinePersonWithAHighIdShowsOnABigSite`.)
-A group partner the DM rule excludes is still listed: I already see them in
-that group.
+A group partner the DM rule excludes is still in `online` with `can_dm`
+false: a green dot where I already see them, never an Online now name.
 
 **The cost is fixed however many accounts or online people there are**
 (`PresenceTest::testThePollCostsTheSameQueriesHoweverManyCandidates`, with
 hundreds of accounts in it): online_ids, blocks, partners, the rooms (two
-queries), the room sharers among the online, and the names — one query
+queries), the room sharers among the online, and the names with `last_seen` — one query
 each, and fewer only when nobody is online at all. `Chat::online()` builds
 a new `Online` for each handler call (one request), whose memo lasts that
 request only.
@@ -167,7 +171,8 @@ false, `online: []` everywhere, and the page shows none of it (no Online
 now, no dots, no menu item). **Appear offline**: the list's ⋯ menu item
 (`data-list-menu="presence"`, drawn only when presence is on, labeled from
 boot `me_hidden`) posts `ajax_presence_hidden` (`hidden` 0|1), which calls
-`Presence::set_hidden()` for me only and answers `{ok, hidden}`.
+`Presence::set_hidden()` for me only and answers `{ok, hidden}`; while
+presence is off it answers ok false with `Chat::PRESENCE_OFF` (409).
 
 In `chat.js`, `applyOnline(people)` takes each answer's `online` before the
 list is drawn: it fills `state.online`, redraws **Online now** (above

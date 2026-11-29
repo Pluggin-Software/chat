@@ -282,6 +282,68 @@ final class PresenceTest extends TestCase
         $this->assertSame([], array_values(array_filter($ids, static fn(int $id): bool => $id < 200)));
     }
 
+    /**
+     * Online now lists only entries with can_dm: each one must open through
+     * ajax_start, the path a click takes. A group-only partner the DM rule
+     * refuses is still online (a dot in the group), but can_dm false.
+     */
+    public function testEveryOnlineNowEntryCanBeStarted(): void
+    {
+        $this->room('Staff', (string) self::STAFF);
+        $this->staff(43, 'Ben');                       // shares the room
+        $this->staff(44, 'Cleo');                      // shares it, and a DM partner
+        $this->call('ajax_start', ['user_ids' => [44]]);
+        $this->user(45, 'Dan', 'Group');               // only in a group with me
+        $this->seen(45);
+        $this->group([42, 43, 45]);
+
+        $online = array_column($this->call('ajax_poll', ['conversation_id' => 0])['online'], null, 'id');
+        $ids = array_keys($online);
+        sort($ids);
+        $this->assertSame([43, 44, 45], $ids);
+        $this->assertTrue($online[43]['can_dm']);
+        $this->assertTrue($online[44]['can_dm']);
+        $this->assertFalse($online[45]['can_dm']);
+
+        foreach ($online as $id => $person) {
+            if (!$person['can_dm']) {
+                continue;
+            }
+            $started = $this->call('ajax_start', ['user_ids' => [$id]]);
+            $this->assertTrue($started['ok'], "Online now lists {$person['name']}, whom ajax_start refuses");
+        }
+        $this->assertFalse($this->call('ajax_start', ['user_ids' => [45]])['ok'], 'the group-only partner really is refused');
+    }
+
+    /** The cap keeps the most recently seen, so the same people stay listed from poll to poll. */
+    public function testTheCapKeepsTheMostRecentlySeen(): void
+    {
+        $this->anyoneMayDm();
+        for ($id = 100; $id < 100 + Online::CANDIDATE_LIMIT + 10; $id++) {
+            $this->user($id, 'Person', (string) $id);
+            // a higher id was seen more recently, all within the window, so
+            // an id-order cut and a last_seen cut keep different people
+            $this->seen($id, 100 + Online::CANDIDATE_LIMIT + 9 - $id);
+        }
+
+        $ids = $this->onlineIds($this->call('ajax_poll', ['conversation_id' => 0]));
+
+        $this->assertSame(range(110, 100 + Online::CANDIDATE_LIMIT + 9), $ids);
+    }
+
+    public function testAViewerRemovedFromTheOnlySharedRoomSeesNobodyFromIt(): void
+    {
+        $room = $this->room('Staff', (string) self::STAFF);
+        $this->staff(43, 'Ben');
+        $this->db->insert(
+            "INSERT INTO chat_members (conversation_id, user_id, role, last_read_id, muted, hidden, joined_at, removed_at)
+             VALUES (:c, 42, 'member', 0, 0, 0, :now, :now2)",
+            ['c' => $room, 'now' => date('Y-m-d H:i:s'), 'now2' => date('Y-m-d H:i:s')]
+        );
+
+        $this->assertSame([], $this->onlineIds($this->call('ajax_poll', ['conversation_id' => 0])));
+    }
+
     public function testChatStampsNobodyItself(): void
     {
         $this->room();
@@ -341,6 +403,16 @@ final class PresenceTest extends TestCase
         $this->assertFalse($boot['presence_on']);
         $this->assertFalse($boot['me_hidden']);
         $this->assertStringNotContainsString('data-list-menu="presence"', $this->chat->rout_index([], []));
+    }
+
+    public function testAppearOfflineWhilePresenceIsOffIsRefused(): void
+    {
+        $this->presenceOff();
+
+        $answer = $this->call('ajax_presence_hidden', ['hidden' => '1']);
+
+        $this->assertSame(['ok' => false, 'message' => \estuaries_modules\Chat\Chat::PRESENCE_OFF], $answer);
+        $this->assertSame(0, (int) $this->db->select('SELECT COUNT(*) AS n FROM core_presence', [], true)['n']);
     }
 
     public function testPresenceOnIsInTheBoot(): void

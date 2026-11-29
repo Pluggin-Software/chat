@@ -21,14 +21,17 @@ use estuaries\Settings;
  * message (everyone for `anyone`; for `shared`, people who can read a room
  * I can read — Access::may_dm()'s rule, asked for the whole online set at
  * once), never anyone blocked either way, never me. Capped at
- * CANDIDATE_LIMIT after that filtering, partners first. A group partner
- * the DM rule would not let me start a conversation with is still listed:
- * I already see them in that group.
+ * CANDIDATE_LIMIT after that filtering, cut in a stable order (partners,
+ * then newest last_seen, then user id). A group partner the DM rule would
+ * not let me start a conversation with is still listed, with can_dm false:
+ * a green dot where I already see them, never an Online now name, which
+ * would open a DM that ajax_start refuses.
  *
  * Its cost is fixed however many accounts or online people there are (the
  * poll asks every few seconds): online_ids, blocks, partners,
  * Access::readable_rooms() (two queries) and the room sharers among the
- * online, then the names — one query each, fewer when nobody is online.
+ * online, then the names with last_seen — one query each, fewer when
+ * nobody is online.
  * Memoized per request.
  */
 final class Online
@@ -39,10 +42,10 @@ final class Online
     private Core $core;
     private Access $access;
 
-    /** @var ?list<int> */
+    /** @var ?array<int,array{partner:bool,can_dm:bool}> */
     private ?array $candidates = null;
 
-    /** @var ?list<array{id:int,name:string}> */
+    /** @var ?list<array{id:int,name:string,can_dm:bool}> */
     private ?array $people = null;
 
     public function __construct(Core $core, Access $access)
@@ -65,9 +68,16 @@ final class Online
 
     /**
      * The people online now whom I may see, by name: [] when presence is
-     * off, nobody is signed in, or nobody I may see is online.
+     * off, nobody is signed in, or nobody I may see is online. `can_dm`
+     * says whether I may start (or reopen) a DM with them — what Online
+     * now lists; a group-only partner the DM rule refuses is false, and is
+     * shown only as a dot where they already appear.
      *
-     * @return list<array{id:int,name:string}>
+     * Capped at CANDIDATE_LIMIT, the cut made in a stable order: partners
+     * first, then the most recently seen, then by user id — so the same
+     * people stay listed from one poll to the next.
+     *
+     * @return list<array{id:int,name:string,can_dm:bool}>
      */
     public function people(): array
     {
@@ -78,31 +88,64 @@ final class Online
             return $this->people = [];
         }
 
-        $ids = $this->visible_online_ids();
-        if ($ids === []) {
+        $visible = $this->visible();
+        if ($visible === []) {
             return $this->people = [];
         }
 
-        $names  = Presenter::lookup_names($this->core, $ids);
-        $people = [];
-        foreach ($ids as $id) {
-            $people[] = ['id' => $id, 'name' => $names[$id] ?? Presenter::NOBODY];
+        // names and last_seen in one query, for the stable cut below
+        $params = [];
+        $marks  = [];
+        foreach (array_keys($visible) as $i => $id) {
+            $marks[] = ':v' . $i;
+            $params['v' . $i] = (int) $id;
         }
+        $rows = [];
+        foreach ($this->core->db->select(
+            'SELECT p.user_id, p.last_seen, u.user_first, u.user_last
+             FROM core_presence p
+             LEFT JOIN users u ON u.user_id = p.user_id
+             WHERE p.user_id IN (' . implode(', ', $marks) . ')',
+            $params
+        ) ?: [] as $row) {
+            $rows[(int) $row['user_id']] = $row;
+        }
+
+        $people = [];
+        foreach ($visible as $id => $flags) {
+            $row  = $rows[$id] ?? [];
+            $name = trim(((string) ($row['user_first'] ?? '')) . ' ' . ((string) ($row['user_last'] ?? '')));
+            $people[] = [
+                'id'        => $id,
+                'name'      => $name !== '' ? $name : Presenter::NOBODY,
+                'can_dm'    => $flags['can_dm'],
+                'partner'   => $flags['partner'],
+                'last_seen' => (string) ($row['last_seen'] ?? ''),
+            ];
+        }
+
+        usort($people, static fn(array $a, array $b): int =>
+            ($b['partner'] <=> $a['partner']) ?: (strcmp($b['last_seen'], $a['last_seen']) ?: $a['id'] <=> $b['id']));
+        $people = array_slice($people, 0, self::CANDIDATE_LIMIT);
         usort($people, static fn(array $a, array $b): int => strcasecmp($a['name'], $b['name']) ?: $a['id'] <=> $b['id']);
 
-        return $this->people = $people;
+        return $this->people = array_map(
+            static fn(array $p): array => ['id' => $p['id'], 'name' => $p['name'], 'can_dm' => $p['can_dm']],
+            $people
+        );
     }
 
     /**
      * Everyone online now (Presence::online_ids(), hidden people and closed
-     * accounts already gone), kept only when I may see them — a live DM or
-     * group partner, or someone the DM rule lets me message — and neither
-     * of us has blocked the other; capped at CANDIDATE_LIMIT after that,
-     * partners first.
+     * accounts already gone) whom I may see — a live DM or group partner, or
+     * someone the DM rule lets me message — neither of us having blocked the
+     * other, never me. `can_dm` is Access::may_dm()'s answer for each, asked
+     * for the whole set at once: the DM rule (blocks and closed accounts are
+     * already out).
      *
-     * @return list<int>
+     * @return array<int,array{partner:bool,can_dm:bool}>
      */
-    public function visible_online_ids(): array
+    private function visible(): array
     {
         if ($this->candidates !== null) {
             return $this->candidates;
@@ -121,8 +164,8 @@ final class Online
             return $this->candidates = [];
         }
 
-        $blocked  = $this->blocked_either_way($me);
-        $online   = array_values(array_filter($online, static fn(int $id): bool => !isset($blocked[$id])));
+        $blocked = $this->blocked_either_way($me);
+        $online  = array_values(array_filter($online, static fn(int $id): bool => !isset($blocked[$id])));
         if ($online === []) {
             return $this->candidates = [];
         }
@@ -134,17 +177,16 @@ final class Online
             // way every time, so its cost never depends on who is a partner
             : array_flip($this->room_sharers($me, $online));
 
-        $first = [];
-        $rest  = [];
+        $out = [];
         foreach ($online as $id) {
-            if (isset($partners[$id])) {
-                $first[] = $id;
-            } elseif (isset($ruled[$id])) {
-                $rest[] = $id;
+            $partner = isset($partners[$id]);
+            $can_dm  = isset($ruled[$id]);
+            if ($partner || $can_dm) {
+                $out[$id] = ['partner' => $partner, 'can_dm' => $can_dm];
             }
         }
 
-        return $this->candidates = array_slice(array_merge($first, $rest), 0, self::CANDIDATE_LIMIT);
+        return $this->candidates = $out;
     }
 
     /** @return array<int,true> everyone I blocked or who blocked me */
@@ -209,7 +251,6 @@ final class Online
             $params['u' . $i] = (int) $id;
         }
 
-        $in       = [];
         $in       = [];
         $open     = [];
         $by_roles = [];

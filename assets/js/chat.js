@@ -2769,11 +2769,12 @@ function chatStart($) {
             var name = document.createElement('span');
             name.textContent = m.name;
             li.appendChild(name);
-            if (m.user_id !== boot.me) {
+            var isMe = parseInt(m.user_id, 10) === parseInt(boot.me, 10);
+            if (!isMe) {
                 name.setAttribute('data-presence-user', String(m.user_id));
                 setDot(name);
             }
-            if (m.user_id !== boot.me && m.removable !== false) {
+            if (!isMe && m.removable !== false) {
                 var btn = document.createElement('button');
                 btn.type = 'button';
                 btn.className = 'chat-link-btn';
@@ -3027,7 +3028,11 @@ function chatStart($) {
             online[p.id] = true;
         });
         state.online = online;
-        renderOnlineNow(people.slice(0, ONLINE_SHOWN));
+        // Online now lists only people a DM can be started with: a group-only
+        // partner the DM rule refuses (can_dm false) gets a dot, not a name
+        renderOnlineNow(people.filter(function (p) {
+            return p.can_dm;
+        }).slice(0, ONLINE_SHOWN));
         Array.prototype.forEach.call(root.querySelectorAll('[data-presence-user]'), setDot);
     }
 

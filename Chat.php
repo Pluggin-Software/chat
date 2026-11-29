@@ -84,6 +84,9 @@ class Chat extends Modules implements ModulesInterface
 
     private const SIGNED_OUT = 'Sign in to use chat.';
 
+    /** ajax_presence_hidden's answer while the site has who's online turned off. */
+    public const PRESENCE_OFF = "Showing who's online is turned off on this site.";
+
     /** What a manage screen says to someone signed in without the role for it. */
     public const NO_ACCESS = "You don't have access to this page.";
 
@@ -959,13 +962,18 @@ class Chat extends Modules implements ModulesInterface
     /**
      * "Appear offline" (hidden 1) / "Appear online" (hidden 0), for me only —
      * never anyone else, whatever else is posted. Answers what is now
-     * stored, so the list's menu can say the other one.
+     * stored, so the list's menu can say the other one; ok false with
+     * PRESENCE_OFF (409) while the site has presence off.
      */
     public function ajax_presence_hidden($get = [], $post = [])
     {
         $a = $this->access();
         if ($a->me() < 1) {
             return $this->json_error(self::SIGNED_OUT, 401);
+        }
+
+        if (!Presence::enabled($this->core)) {
+            return $this->json_error(self::PRESENCE_OFF, 409);
         }
 
         $hidden = (string) ($post['hidden'] ?? '') === '1';
