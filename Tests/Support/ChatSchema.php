@@ -261,11 +261,14 @@ final class ChatSchema
             )',
 
             // Mirrors core's core_integration_secrets.sql: where
-            // Integrations::secret() finds the GIPHY key (GifsTest).
+            // Integrations::secret() finds the GIPHY key (GifsTest). scope
+            // (core 2.109.0) is in every WHERE Secrets::get/set/forget/status
+            // build, so it has to be here even though Chat never sets it.
             'CREATE TABLE core_integration_secrets (
                 core_integration_secrets_id INTEGER PRIMARY KEY AUTOINCREMENT,
                 integration_key TEXT NOT NULL,
                 secret_name TEXT NOT NULL,
+                scope TEXT NOT NULL DEFAULT \'\',
                 secret_value TEXT NOT NULL,
                 updated_by INTEGER NULL,
                 date_updated TEXT NULL,
