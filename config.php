@@ -3,7 +3,7 @@ declare(strict_types=0);
 
 $config = [
     'module_machine_name' => 'es_chat',
-    'version_number'      => '1.1.0',
+    'version_number'      => '1.2.0',
     // templates render with Twig autoescape on (Templater::declares_autoescape())
     'autoescape'          => true,
     'module_name'         => 'Chat',
@@ -19,7 +19,8 @@ $config = [
     // folder's .sql files in step (CLAUDE.md).
     'db_tables'           => ['chat_conversations', 'chat_members', 'chat_messages', 'chat_tokens',
                               'chat_mentions', 'chat_reactions', 'chat_attachments', 'chat_blocks',
-                              'chat_mutes', 'chat_reports', 'chat_export_log', 'chat_records_officers'],
+                              'chat_mutes', 'chat_reports', 'chat_export_log', 'chat_records_officers',
+                              'chat_typing'],
     'roles'               => ['[Chat] Admin', '[Chat] Room Creator'],
     // Message bodies, attachment original names, and a report's snapshot of
     // the reported message are sealed with this server's secrets.key

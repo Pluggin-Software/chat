@@ -437,6 +437,13 @@ class Chat extends Modules implements ModulesInterface
      * (one row lookup), and necessary, since nothing else here confirms
      * thread_id is a thread of THIS conversation before the thread query
      * runs.
+     *
+     * Typing (1.2.0): `typing` is `main` or `thread` while my composer there
+     * holds fresh text (Typing::mark(), nothing for someone who cannot post
+     * or appears offline), `stop` once it no longer does, anything else
+     * nothing. Every answer for an open conversation carries `typing`, the
+     * other people typing in its main composer (Typing::who()), and an
+     * asked thread its own `thread.typing`.
      */
     public function ajax_poll($get = [], $post = [])
     {
@@ -464,6 +471,17 @@ class Chat extends Modules implements ModulesInterface
             $out['more']        = (bool) $changes['more'];
             $out['server_time'] = $changes['server_time'];
 
+            $typing = (string) ($post['typing'] ?? '');
+            if ($typing === 'main' || ($typing === 'thread' && $thread > 0)) {
+                $conv = $this->access()->conversation($id);
+                if ($conv !== null) {
+                    $this->typing()->mark($conv, $typing === 'thread' ? $thread : 0);
+                }
+            } elseif ($typing === 'stop') {
+                $this->typing()->stop($id);
+            }
+            $out['typing'] = $this->typing()->who($id);
+
             if ($thread > 0) {
                 $thread_after   = max(0, (int) ($post['thread_after_id'] ?? 0));
                 $thread_since   = (string) ($post['thread_since'] ?? '');
@@ -473,6 +491,7 @@ class Chat extends Modules implements ModulesInterface
                 foreach ($thread_changes['messages'] as $message) {
                     $thread_out[$message['id'] > $thread_after ? 'messages' : 'changed'][] = $message;
                 }
+                $thread_out['typing']       = $this->typing()->who($id, $thread);
                 $out['thread']              = $thread_out;
                 $out['thread_server_time']  = $thread_changes['server_time'];
             }
@@ -679,6 +698,9 @@ class Chat extends Modules implements ModulesInterface
         if (!$result['ok']) {
             return $this->json_error($result['message'], $result['message'] === Access::NOT_THERE ? 403 : 400);
         }
+
+        // the message is here: nobody should still see me typing it
+        $this->typing()->stop($id);
 
         return $this->json(['ok' => true, 'message' => $this->messages()->message((int) $result['id'])]);
     }
@@ -979,6 +1001,10 @@ class Chat extends Modules implements ModulesInterface
         $hidden = (string) ($post['hidden'] ?? '') === '1';
         if (!Presence::set_hidden($this->core, $a->me(), $hidden)) {
             return $this->json_error("Your status couldn't be changed — try again", 503);
+        }
+        if ($hidden) {
+            // appearing offline: no "is typing…" left behind anywhere
+            $this->typing()->stop();
         }
 
         return $this->json(['ok' => true, 'hidden' => Presence::is_hidden($this->core, $a->me())]);
@@ -1696,6 +1722,12 @@ class Chat extends Modules implements ModulesInterface
             $this->parts['gif_clock'] ?? null,
             $this->flood()
         ));
+    }
+
+    /** Who is typing, fresh for two polls and a little more (Typing). */
+    private function typing(): Typing
+    {
+        return $this->part('typing', fn() => new Typing($this->core, $this->access(), $this->poll_seconds() * 2 + 2));
     }
 
     private function notifier(): Notifier

@@ -6,7 +6,7 @@ namespace estuaries_modules\Chat\Tests\Support;
 use Tests\Support\SqliteDB;
 
 /**
- * Chat's 12 tables as SQLite DDL, mirroring assets/install/chat_*.sql column
+ * Chat's 13 tables as SQLite DDL, mirroring assets/install/chat_*.sql column
  * for column (PackageTest::testTheSqliteSchemaHasTheInstallScriptsColumns
  * pins the two never drifting apart), plus the slice of core's own tables a
  * display-name lookup, a role check, a bell notification and an operational
@@ -161,6 +161,14 @@ final class ChatSchema
                 granted_at TEXT NOT NULL,
                 revoked_at TEXT NULL,
                 revoked_by INTEGER NULL
+            )',
+
+            'CREATE TABLE chat_typing (
+                conversation_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                thread_id INTEGER NOT NULL DEFAULT 0,
+                typed_at TEXT NOT NULL,
+                PRIMARY KEY (conversation_id, user_id)
             )',
         ];
     }

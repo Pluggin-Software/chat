@@ -14,6 +14,11 @@
  * state.since, and the side list each time. A failure backs off
  * 3 -> 6 -> 12 -> 30 s and says "Reconnecting…"; the first success resets it
  * and, because the poll asks from the newest id held, catches up.
+ *
+ * Typing (1.2.0) rides the same poll: `typing` says main or thread while
+ * that composer was typed in within the last poll and a bit (typingNow()),
+ * `stop` once after it no longer is, and each answer's `typing` names who
+ * else is typing, drawn under the composer by showTyping().
  */
 // Core loads module scripts in <head>: wait for the page before looking for it.
 function chatStart($) {
@@ -87,7 +92,13 @@ function chatStart($) {
         // onlineMeHidden whether I chose "Appear offline".
         presenceOn: !!boot.presence_on,
         online: {},
-        onlineMeHidden: !!boot.me_hidden
+        onlineMeHidden: !!boot.me_hidden,
+
+        // Typing: when each composer last took a keystroke that left text in
+        // it (ms, 0 for not typing), and the conversation the last poll told
+        // the server I was typing in (0 for none), so the next can say stop
+        typedAt: {main: 0, thread: 0},
+        typingIn: 0
     };
 
     // the last message object drawn for each id, so Edit can put the real
@@ -119,6 +130,7 @@ function chatStart($) {
         body: root.querySelector('.chat-compose textarea'),
         send: root.querySelector('.chat-send'),
         note: root.querySelector('.chat-compose-note'),
+        typing: root.querySelector('.chat-compose .chat-typing'),
         status: root.querySelector('.chat-status'),
         dialog: root.querySelector('.chat-dialog'),
         q: root.querySelector('.chat-start-q'),
@@ -164,6 +176,7 @@ function chatStart($) {
         threadBody: root.querySelector('.chat-thread-compose textarea'),
         threadSend: root.querySelector('.chat-thread-send'),
         threadNote: root.querySelector('.chat-thread-compose-note'),
+        threadTyping: root.querySelector('.chat-thread-compose .chat-thread-typing'),
         threadMentionList: root.querySelector('#chat-thread-mention-list'),
         threadAttach: root.querySelector('.chat-thread-attach'),
         threadFileInput: root.querySelector('.chat-thread-file-input'),
@@ -245,13 +258,16 @@ function chatStart($) {
         var askedThread = (!state.loading && !state.threadLoading) ? state.threadId : 0;
         var tgen = state.threadGen;
 
+        var typing = typingNow(asked, askedThread);
+
         call('ajax_poll', {
             conversation_id: asked,
             after_id: state.after,
             since: state.since,
             thread_id: askedThread,
             thread_after_id: state.threadAfter,
-            thread_since: state.threadSince
+            thread_since: state.threadSince,
+            typing: typing
         })
             .done(function (r) {
                 recovered();
@@ -272,6 +288,7 @@ function chatStart($) {
                     merge(r.messages || [], r.changed || []);
                     state.since = r.server_time || state.since;
                     markReadIfLooking();
+                    showTyping(el.typing, r.typing);
 
                     // the thread's own gen: closed or reopened mid-request, drop it
                     if (askedThread && tgen === state.threadGen && r.thread) {
@@ -280,6 +297,7 @@ function chatStart($) {
                         } else {
                             threadMerge(r.thread.messages || [], r.thread.changed || []);
                             state.threadSince = r.thread_server_time || state.threadSince;
+                            showTyping(el.threadTyping, r.thread.typing);
                         }
                     }
                 }
@@ -301,6 +319,47 @@ function chatStart($) {
                 state.polling = false;
                 schedule(delay());
             });
+    }
+
+    /**
+     * What this poll tells the server about my typing: `thread` or `main`
+     * when that composer took text within one poll interval and two seconds,
+     * `stop` once after I was typing (in the conversation still open), ''
+     * otherwise. Nothing while I appear offline (the server would refuse
+     * the mark anyway).
+     */
+    function typingNow(asked, askedThread) {
+        var fresh = (boot.poll_ms || 3000) + 2000;
+        var now = Date.now();
+        var typing = '';
+        if (asked && !state.onlineMeHidden) {
+            if (askedThread && now - state.typedAt.thread < fresh) {
+                typing = 'thread';
+            } else if (now - state.typedAt.main < fresh) {
+                typing = 'main';
+            }
+        }
+        if (typing === '' && state.typingIn && state.typingIn === asked) {
+            typing = 'stop';
+        }
+        state.typingIn = (typing === 'main' || typing === 'thread') ? asked : 0;
+        return typing;
+    }
+
+    /** "Ada is typing…", "Ada and Ben are typing…", "Several people are typing…", or nothing. */
+    function showTyping(node, names) {
+        var text = '';
+        names = names || [];
+        if (names.length === 1) {
+            text = names[0] + ' is typing…';
+        } else if (names.length === 2) {
+            text = names[0] + ' and ' + names[1] + ' are typing…';
+        } else if (names.length > 2) {
+            text = 'Several people are typing…';
+        }
+        if (node && node.textContent !== text) {
+            node.textContent = text;
+        }
     }
 
     function recovered() {
@@ -551,6 +610,8 @@ function chatStart($) {
         state.oldest = 0;
         state.hasEarlier = false;
         state.conv = null;
+        state.typedAt.main = 0;
+        showTyping(el.typing, []);
         mainComposer.cancelEdit();
         mainComposer.closeMentionList();
         mainComposer.clearUploads();
@@ -626,6 +687,8 @@ function chatStart($) {
         state.conv = null;
         state.after = 0;
         state.since = '';
+        state.typedAt.main = 0;
+        showTyping(el.typing, []);
         mainComposer.cancelEdit();
         mainComposer.closeMentionList();
         mainComposer.clearUploads();
@@ -1755,6 +1818,8 @@ function chatStart($) {
         el.threadParent.replaceChildren();
         el.threadReplies.replaceChildren();
         el.threadNote.textContent = '';
+        state.typedAt.thread = 0;
+        showTyping(el.threadTyping, []);
     }
 
     /** New and changed replies from the poll's thread portion, same shape as merge(). */
@@ -2457,6 +2522,9 @@ function chatStart($) {
             note.textContent = '';
             autosize();
             mentionMap = {};
+            // ajax_send clears the server's mark; typingIn stays, so the next
+            // poll says stop too, in case one already in flight marked it again
+            state.typedAt[opts.typingKey] = 0;
 
             call('ajax_send', {conversation_id: cid, body: tokenized, parent_id: parentId, attachment_ids: attachmentIds})
                 .done(function (r) {
@@ -2540,6 +2608,8 @@ function chatStart($) {
         body.addEventListener('input', function () {
             autosize();
             checkMention();
+            // an edit of a sent message is not "typing"; emptying the box stops it
+            state.typedAt[opts.typingKey] = (!editing && body.value.trim() !== '') ? Date.now() : 0;
         });
 
         ['keyup', 'click'].forEach(function (type) {
@@ -2601,6 +2671,7 @@ function chatStart($) {
         parentId: function () { return 0; },
         nodeOpts: {},
         sendLabel: 'Send',
+        typingKey: 'main',
         placeholder: 'Write a message',
         failMessage: "Your message couldn't be sent — try again"
     });
@@ -2622,6 +2693,7 @@ function chatStart($) {
         parentId: function () { return state.threadId; },
         nodeOpts: {thread: true},
         sendLabel: 'Reply',
+        typingKey: 'thread',
         placeholder: 'Reply',
         failMessage: "Your reply couldn't be sent — try again"
     });

@@ -33,6 +33,8 @@ included, for a legal hold.
 - `Messages.php` — send, edit, delete, history, the change poll, threads.
 - `Online.php` — who's online (1.1.0): core's `Presence` narrowed to the
   people I could message; see "Who's online" below.
+- `Typing.php` — "Ada is typing…" (1.2.0), carried by the poll; see
+  "Typing" below.
 - `Presenter.php` — turns chat rows into JSON-ready arrays: names, opened
   bodies, rendered mentions.
 - `Sealer.php` — seals/opens bodies and files with `Secrets`; builds the
@@ -69,7 +71,8 @@ included, for a legal hold.
 
 `chat_conversations`, `chat_members`, `chat_messages`, `chat_tokens`,
 `chat_mentions`, `chat_reactions`, `chat_attachments`, `chat_blocks`,
-`chat_mutes`, `chat_reports`, `chat_export_log`, `chat_records_officers`.
+`chat_mutes`, `chat_reports`, `chat_export_log`, `chat_records_officers`,
+`chat_typing` (1.2.0).
 Every one has exactly one `assets/install/{table}.sql` file and an entry in
 `config.php`'s `db_tables` (`PackageTest` enforces both directions, plus
 that the SQLite mirror in `ChatSchema` carries the same columns).
@@ -131,6 +134,27 @@ list. A failure backs off 3 → 6 → 12 → 30s and shows "Reconnecting…"; th
 first success resets it and, because the poll always asks from the newest
 id held, catches up. `Messages::changes()` caps what one answer returns
 (`MAX_CHANGES`); the client asks again for the rest.
+
+## Typing (1.2.0)
+
+"Ada is typing…" rides the poll; there is no request of its own.
+`Typing.php` holds it. While a composer took text within one poll interval
+plus 2 s, the poll posts `typing` = `main` or `thread`, and `Typing::mark()`
+writes one `chat_typing` row (PK conversation + person, `thread_id` 0 for the
+main composer) with `REPLACE INTO`, which works on MySQL and the tests'
+SQLite alike. Once it no longer is, the next poll posts `stop`. `ajax_send`
+clears the mark too, and so does choosing Appear offline. Every answer for
+an open conversation carries `typing` (names, at most `Typing::NAMED`; the
+page says "Several people" at that many), and an asked thread carries
+`thread.typing`. A mark lapses after two polls plus 2 s (8 s at the
+default), so a closed tab stops showing by itself.
+
+**Nobody appearing offline ever shows as typing** (Kevin, 2026-12-20):
+`mark()` writes nothing for them, and `who()` leaves out anyone hidden in
+`core_presence` while presence is on. Only someone who may post is marked
+(`Access::can_post()`). There is no setting; it is on everywhere. The line
+under each composer (`.chat-typing`) always keeps its height, so the log
+never jumps. `TypingTest` pins all of it.
 
 ## Who's online (1.1.0)
 

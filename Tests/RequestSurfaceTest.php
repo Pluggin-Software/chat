@@ -30,7 +30,7 @@ final class RequestSurfaceTest extends TestCase
     private const TABLES = [
         'chat_conversations', 'chat_members', 'chat_messages', 'chat_tokens', 'chat_mentions',
         'chat_reactions', 'chat_attachments', 'chat_blocks', 'chat_mutes', 'chat_reports',
-        'chat_export_log', 'chat_records_officers', 'core_flood', 'core_settings', 'core_presence',
+        'chat_export_log', 'chat_records_officers', 'chat_typing', 'core_flood', 'core_settings', 'core_presence',
     ];
 
     protected function setUp(): void
@@ -168,7 +168,7 @@ final class RequestSurfaceTest extends TestCase
 
         $out = $this->chat->$method([], [
             'conversation_id' => $room, 'body' => 'hello', 'user_ids' => [43], 'q' => 'ben',
-            'after_id' => 0, 'before_id' => 0, 'up_to_id' => 99, 'muted' => '1',
+            'after_id' => 0, 'before_id' => 0, 'up_to_id' => 99, 'muted' => '1', 'typing' => 'main',
         ]);
 
         $this->assertSame(401, $this->chat->response_status, $method);

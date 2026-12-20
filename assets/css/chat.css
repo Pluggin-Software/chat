@@ -995,6 +995,20 @@
     display: none;
 }
 
+/* "Ada is typing…" (1.2.0): under the composer, its line always held so the
+   log never jumps when it comes and goes */
+.chat-typing {
+    grid-column: 1 / -1;
+    min-height: 1.35em;
+    margin: -2px 0 -6px;
+    font-size: 0.85em;
+    font-style: italic;
+    color: var(--chat-muted);
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
 /* ---------- GIFs (the button and popover exist only when gifs_on) ---------- */
 
 .chat-compose.chat-compose--gifs,
